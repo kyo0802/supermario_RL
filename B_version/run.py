@@ -16,9 +16,9 @@ import torch
 from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from reward import custom_reward
-from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, epsilon_at, lr_at, stuck_outcome
+from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, stuck_outcome
 from eval import run_episodes
-from utils import ENV_ID, FrameStack, make_env, skip_step
+from utils import ENV_ID, FrameStack, jump_release_first, make_env, skip_step
 
 
 # 直接按 VS Code 右上角「執行 Python 檔案」時，使用這組設定。
@@ -88,7 +88,7 @@ def make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames,
             "preset": args.preset, "config": dict(cfg)}
 
 
-def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, writer):
+def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, writer, jump_release=False):
     """B4：在獨立的評估環境上跑 greedy 與 ε=0.05 各 10 回合（開局同 eval.py）。
 
     用主網路的副本推論，隨機數用獨立的 random.Random，不碰訓練環境、全域亂數與 Replay Buffer。
@@ -97,7 +97,7 @@ def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, wr
     results = []
     for mode, eps in (("greedy", 0.0), ("eps0.05", 0.05)):
         rows = run_episodes(eval_env, net, device, skip, k, epsilon=eps,
-                            rng=random.Random(step), run_name=run_name)
+                            rng=random.Random(step), run_name=run_name, jump_release=jump_release)
         xs = [r["max_x"] for r in rows]
         clears = sum(r["clear"] for r in rows)
         writer.writerow((step, env_frames, mode, sum(xs) / len(xs), clears, *xs))
@@ -159,6 +159,7 @@ def train(args):
         clears = 0
         env_frames = 0
         print(f"[開始] 共 {args.steps:,} 步（約 {args.steps * skip:,} 格畫面），約每 2 秒顯示進度。按 Ctrl+C 可停止。", flush=True)
+        jump_release = cfg.get("jump_release", False)  # 只有 B6
         lr_schedule = cfg.get("lr_decay_start") is not None  # 只有 B4 會改學習率；B1～B3 維持固定
         periodic_writer = None
         if eval_every:
@@ -188,16 +189,20 @@ def train(args):
                     cleared = False
                     new_episode = False
                     since_progress = 0
+                    prev_action = None  # B6：新回合的第一個決策不放開 A
 
                 # ε 線性遞減：前 eps_decay_steps 步由 eps_start 降到 eps_end（B1 兩者相同 = 固定 0.3）。
-                dqn.epsilon = epsilon_at(step, cfg)
+                # B7：卡住超過 stuck_explore_after 步時 ε 至少 stuck_explore_eps（只在訓練）。
+                dqn.epsilon = explore_epsilon(step, cfg, since_progress)
                 if lr_schedule:
                     for group in dqn.optimizer.param_groups:
                         group["lr"] = lr_at(step, cfg, args.steps)
                 action = dqn.take_action(state)
                 # 連按 skip 格畫面；原始獎勵與自訂獎勵都逐格計算後加總（reward.py 與 A 版相同）。
                 obs, env_reward, shaped, terminated, truncated, info, frames, step_max_x, step_clear = skip_step(
-                    env, action, skip, prev_info, reward_fn=custom_reward, render=args.render)
+                    env, action, skip, prev_info, reward_fn=custom_reward, render=args.render,
+                    first_action=jump_release_first(prev_action, action) if jump_release else None)
+                prev_action = action
                 next_state = stack.push(obs)
                 # 卡住截斷（只在訓練）：連續 stuck_limit 步沒有刷新本回合最遠位置就結束回合。
                 # B2～B4 設為 truncated，TD 目標仍會 bootstrap；B5 改成 terminated 並扣一次死亡分數（見 config.B5）。
@@ -262,7 +267,7 @@ def train(args):
                     ckpt = folder / "ckpt" / f"step_{step:07d}.pt"
                     torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg), ckpt)
                     summary = periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name,
-                                            periodic_writer)
+                                            periodic_writer, jump_release=jump_release)
                     periodic_file.flush()
                     print(f"[定期評估] 第 {step:,} 步 | lr={dqn.optimizer.param_groups[0]['lr']:.2e}"
                           f" | {summary} | checkpoint={ckpt}", flush=True)

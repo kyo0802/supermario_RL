@@ -96,8 +96,29 @@ class FrameStack:
         return tuple(self.frames)
 
 
-def skip_step(env, action, skip, prev_info, reward_fn=None, render=False):
-    """同一個動作連按 skip 格畫面。
+def _without_a(buttons):
+    """把按鍵組合拿掉 A 後，對應回 SIMPLE_MOVEMENT 的索引（只剩空組合時是 NOOP）。"""
+    rest = [b for b in buttons if b != "A"] or ["NOOP"]
+    return SIMPLE_MOVEMENT.index(rest)
+
+
+# 含 A 的動作 → 同一動作去掉 A：right+A → right、right+A+B → right+B、A → NOOP。
+RELEASE_A = {i: _without_a(b) for i, b in enumerate(SIMPLE_MOVEMENT) if "A" in b}
+
+
+def jump_release_first(prev_action, action):
+    """B6 跳躍自動放開：上一個決策與這一個決策都含 A 時，回傳第一格要按的「去掉 A」動作，否則 None。
+
+    NES 的 A 要放開再按才會再跳；連續選含 A 的動作時，在這一步的第一格放開 A，讓「一直選跳」真的會再跳。
+    這是代理人的動作介面（和跳幀一樣），訓練與 eval 都要套用，不是改測試規則。
+    """
+    if prev_action is not None and prev_action in RELEASE_A and action in RELEASE_A:
+        return RELEASE_A[action]
+    return None
+
+
+def skip_step(env, action, skip, prev_info, reward_fn=None, render=False, first_action=None):
+    """同一個動作連按 skip 格畫面（first_action 不為 None 時，第一格改按 first_action：B6 的放開 A）。
 
     - 原始獎勵逐格加總；若給 reward_fn（custom_reward），也逐格以 (前一格, 這一格) 計算再加總，
       所以 A 版 reward.py 的每條規則在 B 版的意義完全相同（例如停滯仍是每格 -0.1）。
@@ -111,8 +132,9 @@ def skip_step(env, action, skip, prev_info, reward_fn=None, render=False):
     frames = 0
     max_x = int(prev_info.get("x_pos", 0))
     cleared = False
-    for _ in range(skip):
-        obs, r, terminated, truncated, new_info = env.step(action)
+    for i in range(skip):
+        obs, r, terminated, truncated, new_info = env.step(first_action if i == 0 and first_action is not None
+                                                            else action)
         frames += 1
         if render:
             display_frame(obs)

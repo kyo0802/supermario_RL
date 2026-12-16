@@ -12,8 +12,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# fixed order, one distinct color per run (no cycling, up to 6 runs)
-SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e"]
+# fixed order, one distinct color per run (no cycling, up to 8 runs)
+SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e", "#8d6e63", "#2d3436"]
 
 
 def lighten(hex_color, amount=0.5):

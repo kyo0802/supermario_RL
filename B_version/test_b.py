@@ -139,6 +139,49 @@ def b5_config_test():
     check("B5：一個回合只扣一次（卡住當步回合就結束）", penalties == 1 and since == 100)
 
 
+class RecordEnv(FakeEnv):
+    """記下每一格實際按下的動作，用來檢查 B6 的「第一格放開 A」。"""
+
+    def __init__(self, term_at=99):
+        super().__init__(term_at)
+        self.actions = []
+
+    def step(self, action):
+        self.actions.append(action)
+        return super().step(action)
+
+
+def b6_b7_test():
+    from config import PRESETS, explore_epsilon
+    from utils import RELEASE_A, jump_release_first
+    b5, b6, b7 = PRESETS["B5"], PRESETS["B6"], PRESETS["B7"]
+    check("B6 只比 B5 多 jump_release", sorted(k for k in b6 if b6.get(k) != b5.get(k)) == ["jump_release"]
+          and b6["jump_release"] is True)
+    check("B7 只比 B5 多卡住探索兩個設定",
+          sorted(k for k in b7 if b7.get(k) != b5.get(k)) == ["stuck_explore_after", "stuck_explore_eps"]
+          and b7["stuck_explore_after"] == 30 and b7["stuck_explore_eps"] == 0.3)
+    check("B1～B5 沒有開 jump_release / 卡住探索",
+          not any(PRESETS[n].get("jump_release") or PRESETS[n].get("stuck_explore_after") for n in ("B1", "B2", "B3", "B4", "B5")))
+    # SIMPLE_MOVEMENT：0 NOOP、1 right、2 right+A、3 right+B、4 right+A+B、5 A、6 left
+    check("去掉 A 的對應：right+A→right、right+A+B→right+B、A→NOOP", RELEASE_A == {2: 1, 4: 3, 5: 0})
+    check("只有上一步和這一步都含 A 才放開",
+          jump_release_first(2, 2) == 1 and jump_release_first(5, 4) == 3 and jump_release_first(4, 5) == 0
+          and jump_release_first(None, 2) is None and jump_release_first(1, 2) is None
+          and jump_release_first(2, 1) is None and jump_release_first(6, 6) is None)
+    env = RecordEnv()
+    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(2, 2))
+    check("B6 只改 4 格中的第一格", env.actions == [1, 2, 2, 2])
+    env = RecordEnv()
+    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(1, 2))
+    check("上一步不含 A 時 4 格都照原動作", env.actions == [2, 2, 2, 2])
+
+    check("B7：卡住 30 步以內 ε 照排程", abs(explore_epsilon(600_000, b7, 30) - 0.05) < 1e-12)
+    check("B7：卡住超過 30 步 ε 至少 0.3", abs(explore_epsilon(600_000, b7, 31) - 0.3) < 1e-12)
+    check("B7：排程 ε 本來就更高時取較高者", abs(explore_epsilon(1, b7, 50) - 1.0) < 1e-12)
+    check("B7：有前進（since_progress 歸零）就回到排程 ε", abs(explore_epsilon(600_001, b7, 0) - 0.05) < 1e-12)
+    check("B5、B6 卡住時 ε 不變", all(abs(explore_epsilon(600_000, PRESETS[n], 99) - 0.05) < 1e-12 for n in ("B5", "B6")))
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -206,6 +249,33 @@ def torch_test():
     mem2.push(None, 0, 1.25, None, False)
     check("舊的 push 寫法仍可用（check_reward --replay）", mem2.memory[-1][2] == 1.25 and mem2.memory[-1][5] is None)
 
+    # ---- B6：eval.run_episodes 依權重設定套用放開 A ----
+    from eval import run_episodes
+
+    class AlwaysJump(torch.nn.Module):
+        def forward(self, x):
+            q = torch.zeros(x.shape[0], 7)
+            q[:, 2] = 1.0  # 永遠選 right+A
+            return q
+
+    class EvalEnv(RecordEnv):
+        class action_space:
+            n = 7
+
+        def reset(self, seed=None):
+            self.t, self.actions = 0, []
+            return np.zeros((240, 256, 3), np.uint8), {"x_pos": 40, "flag_get": False}
+
+    # 每回合 reset 會清空紀錄，所以 env.actions 是第 10 回合：開局等待 9 格 NOOP，再 3 個決策（12 格）後終止。
+    env = EvalEnv(term_at=9 + 12)
+    run_episodes(env, AlwaysJump(), torch.device("cpu"), 4, 4, jump_release=True)
+    first = env.actions
+    check("eval（jump_release）：開局 NOOP 後第一個決策不放開，之後每個決策第一格放開 A",
+          first == [0] * 9 + [2, 2, 2, 2] + [1, 2, 2, 2] + [1, 2, 2, 2])
+    env = EvalEnv(term_at=9 + 12)
+    run_episodes(env, AlwaysJump(), torch.device("cpu"), 4, 4, jump_release=False)
+    check("eval（沒有 jump_release，B1～B5）：動作不變", env.actions[9:] == [2] * 12)
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -218,6 +288,7 @@ if __name__ == "__main__":
     b4_config_test()
     lr_schedule_test()
     b5_config_test()
+    b6_b7_test()
     if a.env:
         env_test()
     if a.torch:

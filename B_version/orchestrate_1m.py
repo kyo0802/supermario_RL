@@ -3,7 +3,7 @@
 1. 等 B1 / B2 / B3（已在跑）任一組結束 → 空出位置就開始 B4（runs/B4）。
 2. 每組結束後：確認 log 有 [完成]；把 runs/X_1M 移成 runs/X（舊的 250k 結果在 git tag Bx-done 裡）、
    run_name 改回 X，再用 eval.py 跑正式評估（10 組種子、5000 格上限）。
-   另可用 --launch B5 單獨開一組、--b4-only PID 只監看已在跑的 B4。
+   另可用 --launch B5（或 --launch B6 B7）開新的組、--b4-only PID 只監看已在跑的 B4。
 3. 若某組沒有正常完成，換到新資料夾重跑一次；再失敗就記錄並放棄。
 狀態寫在 runs/orchestrate_status.txt。
 """
@@ -91,10 +91,12 @@ def main():
     # name -> [pid or Popen, tmp_dir, tmp_log, retried, preset_args]
     if sys.argv[1] == "--launch":
         # 新開一組（例如 B5）：訓練到 runs/X_1M，完成後移到 runs/X 並評估。
-        name = sys.argv[2]
-        tmp = RUNS / f"{name}_1M"
-        tmp_log = tmp / f"{name}_1M_train.log"
-        jobs = {name: [launch(name, tmp, tmp_log), tmp, tmp_log, False]}
+        # 可一次給多組：--launch B6 B7（同時開跑）。
+        jobs = {}
+        for name in sys.argv[2:]:
+            tmp = RUNS / f"{name}_1M"
+            tmp_log = tmp / f"{name}_1M_train.log"
+            jobs[name] = [launch(name, tmp, tmp_log), tmp, tmp_log, False]
         pending = []
     elif sys.argv[1] == "--b4-only":
         # B1～B3 已收尾；只監看已在跑的 B4（pid = argv[2]），結束後評估。

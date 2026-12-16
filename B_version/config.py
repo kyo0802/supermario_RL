@@ -71,13 +71,32 @@ B5 = dict(
     stuck_penalty=-25.0,      # = reward.DEATH_PENALTY，在 reward_scale 之前加到自訂獎勵，每回合最多一次
 )
 
-PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5}
+# B6：在 B5 之上只改「動作介面」：連續兩個決策都含 A 時，這一步的第一格先放開 A（right+A → right…）。
+# 對應 B5 eval 中「頂著牆一直按住右 + 跳」的卡法：一直按住 A 不會再跳。訓練與 eval 都套用（像跳幀一樣），
+# 不是改測試規則。
+B6 = dict(B5, jump_release=True)
+
+# B7：在 B5 之上只改「卡住時的探索」（只在訓練）：連續超過 30 步沒有刷新最遠位置時，
+# ε 至少 0.3，直到有前進或回合結束。對應 B5 eval 中「卡在階梯凹槽一直按左」：
+# 脫困要「助跑 + 長跳」一串動作，ε=0.05 幾乎湊不出來。eval 仍是 greedy，不變。
+B7 = dict(B5, stuck_explore_after=30, stuck_explore_eps=0.3)
+
+PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7}
 
 
 def epsilon_at(step, cfg):
     """第 step 步（從 1 起算）的 ε：前 eps_decay_steps 步線性遞減，之後固定 eps_end。"""
     frac = min(1.0, (step - 1) / max(1, cfg["eps_decay_steps"]))
     return cfg["eps_start"] + frac * (cfg["eps_end"] - cfg["eps_start"])
+
+
+def explore_epsilon(step, cfg, since_progress):
+    """訓練時這一步的 ε：排程值；B7 卡住超過 stuck_explore_after 步時至少 stuck_explore_eps。"""
+    eps = epsilon_at(step, cfg)
+    after = cfg.get("stuck_explore_after")
+    if after is not None and since_progress > after:
+        eps = max(eps, cfg["stuck_explore_eps"])
+    return eps
 
 
 def stuck_outcome(cfg, since_progress, terminated, truncated, shaped):

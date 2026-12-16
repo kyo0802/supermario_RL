@@ -12,18 +12,20 @@ from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
 
 from DQN import greedy_action
 from model import CustomCNN
-from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, make_env,
+from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, jump_release_first, make_env,
                    skip_step, write_csv)
 
 
 EVAL_EPISODES = 10
 
 
-def run_episodes(env, network, device, skip, k, *, epsilon=0.0, rng=None, run_name="", render=False):
+def run_episodes(env, network, device, skip, k, *, epsilon=0.0, rng=None, run_name="", render=False,
+                 jump_release=False):
     """跑 10 組共同開局（種子 1000+i、先單格不動 i 格），回傳每回合一列的 dict。
 
     epsilon=0 為正式的 greedy 評估。epsilon>0 只給 B4 的「微幅隨機 Eval」輔助指標用，
     隨機數一律取自傳入的 rng（random.Random），不碰全域 random，因此不影響訓練的亂數序列。
+    jump_release=True（B6 權重）時套用與訓練相同的「連續跳躍第一格放開 A」動作介面。
     """
     noop = SIMPLE_MOVEMENT.index(["NOOP"])
     n_actions = env.action_space.n
@@ -49,14 +51,17 @@ def run_episodes(env, network, device, skip, k, *, epsilon=0.0, rng=None, run_na
                 break
         stack = FrameStack(k)
         state = stack.reset(obs)
+        prev_action = None  # 開局等待的 NOOP 不含 A，所以第一個決策不會被放開
         while not (terminated or truncated):
             # 正式評估固定選最大 Q 值的動作，不加任何隨機性（與 A 版相同）。
             if epsilon > 0 and rng.random() < epsilon:
                 action = rng.randrange(n_actions)
             else:
                 action = greedy_action(network, state, device)
+            first = jump_release_first(prev_action, action) if jump_release else None
             obs, r, _, terminated, truncated, info, n, step_max_x, step_clear = skip_step(
-                env, action, skip, info, render=render)
+                env, action, skip, info, render=render, first_action=first)
+            prev_action = action
             state = stack.push(obs)
             steps += 1
             frames += n
@@ -93,7 +98,10 @@ def evaluate(args):
         network = CustomCNN(input_shape, n_actions, dueling=cfg.get("dueling", False)).to(device)
         network.load_state_dict(snapshot["state_dict"])
         network.eval()
-        rows = run_episodes(env, network, device, skip, k, run_name=run_name, render=args.render)
+        if cfg.get("jump_release", False):
+            print("jump_release=True：連續選含 A 的動作時第一格放開 A（與訓練相同的動作介面）")
+        rows = run_episodes(env, network, device, skip, k, run_name=run_name, render=args.render,
+                            jump_release=cfg.get("jump_release", False))
         for r in rows:
             print(f"episode={r['episode']} max_x={r['max_x']} clear={r['clear']} steps={r['steps']} frames={r['frames']}")
     finally:
