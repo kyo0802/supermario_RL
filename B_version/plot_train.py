@@ -12,19 +12,30 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-SERIES = ["#257de0", "#f47230", "#00b894"]          # fixed order: A, B, C
-LIGHT = ["#84b9f3", "#f9b58f", "#7fdcc9"]           # same hues, lighter for raw dots
+# fixed order, one distinct color per run (no cycling, up to 6 runs)
+SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e"]
+
+
+def lighten(hex_color, amount=0.5):
+    """Same hue mixed toward white, for the raw per-episode dots."""
+    r, g, b = (int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(c + (255 - c) * amount):02x}" for c in (r, g, b))
+
+
+LIGHT = [lighten(c) for c in SERIES]
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 # 1-1 landmarks measured on 2026-12-15 (x where Mario is blocked / pit edges)
 LANDMARKS = [(434, "pipe 1"), (594, "pipe 2"), (722, "pipe 3"), (898, "pipe 4"),
              (1100, "pit 1"), (1380, "pit 2"), (3161, "flag")]
 
 
-def load(path):
+def load(path, x="steps"):
     with open(path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
-    # B 版有 env_frames（畫面格數）；A 版一步 = 一格畫面。橫軸統一用畫面格數，兩版才可比。
-    step = [int(r.get("env_frames") or r["env_step"]) / 1000 for r in rows]
+    # 橫軸預設用決策步數（env_step，A、B 都是 100 萬步）；--x frames 改用畫面格數
+    # （B 版有 env_frames；A 版一步 = 一格畫面）。
+    key = "env_step" if x == "steps" else "env_frames"
+    step = [int(r.get(key) or r["env_step"]) / 1000 for r in rows]
     max_x = [int(r["max_x"]) for r in rows]
     ret = [float(r["custom_return"]) for r in rows]
     name = rows[0]["run_name"] if rows else Path(path).parent.name
@@ -55,14 +66,18 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("csv", nargs="+", type=Path)
     p.add_argument("--window", type=int, default=30, help="rolling-mean window in episodes")
+    p.add_argument("--x", choices=("steps", "frames"), default="steps",
+                   help="x axis: decisions (default, A and B both 1M) or game frames")
     p.add_argument("--out", type=Path, help="output PNG (default: train_curve.png next to the first csv)")
     args = p.parse_args()
+    if len(args.csv) > len(SERIES):
+        p.error(f"at most {len(SERIES)} runs per figure (one distinct color each)")
 
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(11, 8), sharex=True,
                                    gridspec_kw={"height_ratios": [3, 2]})
     for i, path in enumerate(args.csv):
-        name, step, max_x, ret = load(path)
-        c, lc = SERIES[i % 3], LIGHT[i % 3]
+        name, step, max_x, ret = load(path, args.x)
+        c, lc = SERIES[i], LIGHT[i]
         ax1.scatter(step, max_x, s=9, color=lc, alpha=0.6, linewidths=0)
         ax1.plot(step, rolling(max_x, args.window), color=c, linewidth=2,
                  label=f"{name}: {args.window}-episode mean max_x")
@@ -79,7 +94,8 @@ def main():
                   color=TEXT, fontsize=12, loc="left")
     ax1.set_ylabel("max_x (game x position)", color=TEXT2)
     ax2.set_ylabel("custom return per episode", color=TEXT2)
-    ax2.set_xlabel("game frames seen in training (thousands)", color=TEXT2)
+    ax2.set_xlabel("training decisions / steps (thousands)" if args.x == "steps"
+                   else "game frames seen in training (thousands)", color=TEXT2)
     for ax in (ax1, ax2):
         style(ax)
         ax.legend(frameon=False, fontsize=9, loc="upper left", labelcolor=TEXT)

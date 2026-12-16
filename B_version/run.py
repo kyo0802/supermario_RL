@@ -3,6 +3,7 @@
 --steps 以「決策步」計；一步 = frame_skip 格畫面。train.csv 另記 env_frames 供與 A 版以畫面數對齊比較。
 """
 import argparse
+from copy import deepcopy
 import csv
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,8 @@ import torch
 from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from reward import custom_reward
-from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS
+from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, epsilon_at, lr_at
+from eval import run_episodes
 from utils import ENV_ID, FrameStack, make_env, skip_step
 
 
@@ -73,6 +75,36 @@ def print_progress(step, total, episode, episode_steps, elapsed, *, mode, frames
     )
 
 
+PERIODIC_FIELDS = ("step", "env_frames", "mode", "mean_max_x", "clears",
+                   *[f"ep{i}_max_x" for i in range(1, 11)])
+
+
+def make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg):
+    """權重檔內容。最終 model.pt 與 B4 的定期 checkpoint 同格式，eval.py 都能直接讀。"""
+    return {"run_name": run_name, "state_dict": deepcopy(dqn.q_net.state_dict()), "input_shape": input_shape,
+            "n_actions": int(n_actions), "env_id": ENV_ID,
+            "mode": args.reward, "seed": args.seed, "steps": step,
+            "env_frames": env_frames, "updates": dqn.update_count,
+            "preset": args.preset, "config": dict(cfg)}
+
+
+def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, writer):
+    """B4：在獨立的評估環境上跑 greedy 與 ε=0.05 各 10 回合（開局同 eval.py）。
+
+    用主網路的副本推論，隨機數用獨立的 random.Random，不碰訓練環境、全域亂數與 Replay Buffer。
+    """
+    net = deepcopy(dqn.q_net).eval()
+    results = []
+    for mode, eps in (("greedy", 0.0), ("eps0.05", 0.05)):
+        rows = run_episodes(eval_env, net, device, skip, k, epsilon=eps,
+                            rng=random.Random(step), run_name=run_name)
+        xs = [r["max_x"] for r in rows]
+        clears = sum(r["clear"] for r in rows)
+        writer.writerow((step, env_frames, mode, sum(xs) / len(xs), clears, *xs))
+        results.append(f"{mode} mean_max_x={sum(xs) / len(xs):.1f} clears={clears}/10")
+    return " | ".join(results)
+
+
 def train(args):
     if args.steps < 1:
         raise ValueError("--steps 必須大於 0")
@@ -103,10 +135,15 @@ def train(args):
     cfg = PRESETS[args.preset]
     skip, k = cfg["frame_skip"], cfg["frame_stack"]
     input_shape = (k, 84, 84)
+    eval_every = args.eval_every if args.eval_every is not None else cfg.get("eval_every", 0)
     print(f"[設定] preset={args.preset} {cfg}", flush=True)
+    if eval_every:
+        print(f"[定期評估] 每 {eval_every:,} 步存 checkpoint 並跑 greedy / ε=0.05 各 10 回合", flush=True)
     print(f"[初始化] device={device}，正在建立遊戲環境與 DQN。", flush=True)
     last_progress = None
     env = make_env()
+    eval_env = make_env() if eval_every else None
+    periodic_file = None
     try:
         n_actions = env.action_space.n
         dqn = DQN(CustomCNN(input_shape, n_actions, dueling=cfg["dueling"]), n_actions, device, lr=cfg["lr"],
@@ -122,6 +159,14 @@ def train(args):
         clears = 0
         env_frames = 0
         print(f"[開始] 共 {args.steps:,} 步（約 {args.steps * skip:,} 格畫面），約每 2 秒顯示進度。按 Ctrl+C 可停止。", flush=True)
+        lr_schedule = cfg.get("lr_decay_start") is not None  # 只有 B4 會改學習率；B1～B3 維持固定
+        periodic_writer = None
+        if eval_every:
+            (folder / "ckpt").mkdir(exist_ok=True)
+            periodic_file = (folder / "periodic_eval.csv").open("x", newline="", encoding="utf-8-sig")
+            periodic_writer = csv.writer(periodic_file)
+            periodic_writer.writerow(PERIODIC_FIELDS)
+            periodic_file.flush()
         started_at = last_report = perf_counter()
         fields = ("env_step", "env_frames", "episode", "episode_steps", "episode_frames", "raw_return",
                   "custom_return", "max_x", "clear", "end_reason", "run_name", "mode", "preset",
@@ -145,8 +190,10 @@ def train(args):
                     since_progress = 0
 
                 # ε 線性遞減：前 eps_decay_steps 步由 eps_start 降到 eps_end（B1 兩者相同 = 固定 0.3）。
-                frac = min(1.0, (step - 1) / max(1, cfg["eps_decay_steps"]))
-                dqn.epsilon = cfg["eps_start"] + frac * (cfg["eps_end"] - cfg["eps_start"])
+                dqn.epsilon = epsilon_at(step, cfg)
+                if lr_schedule:
+                    for group in dqn.optimizer.param_groups:
+                        group["lr"] = lr_at(step, cfg, args.steps)
                 action = dqn.take_action(state)
                 # 連按 skip 格畫面；原始獎勵與自訂獎勵都逐格計算後加總（reward.py 與 A 版相同）。
                 obs, env_reward, shaped, terminated, truncated, info, frames, step_max_x, step_clear = skip_step(
@@ -212,12 +259,16 @@ def train(args):
                         f" | 結束原因 {reason}",
                         flush=True,
                     )
+                if eval_every and step % eval_every == 0:
+                    ckpt = folder / "ckpt" / f"step_{step:07d}.pt"
+                    torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg), ckpt)
+                    summary = periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name,
+                                            periodic_writer)
+                    periodic_file.flush()
+                    print(f"[定期評估] 第 {step:,} 步 | lr={dqn.optimizer.param_groups[0]['lr']:.2e}"
+                          f" | {summary} | checkpoint={ckpt}", flush=True)
         print("[儲存] 訓練步數已完成，正在儲存模型。", flush=True)
-        snapshot = {"run_name": run_name, "state_dict": dqn.q_net.state_dict(), "input_shape": input_shape,
-                    "n_actions": int(n_actions), "env_id": ENV_ID,
-                    "mode": args.reward, "seed": args.seed, "steps": args.steps,
-                    "env_frames": env_frames, "updates": dqn.update_count,
-                    "preset": args.preset, "config": dict(cfg)}
+        snapshot = make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg)
         partial = checkpoint.with_suffix(".tmp")
         torch.save(snapshot, partial)
         partial.replace(checkpoint)
@@ -236,6 +287,10 @@ def train(args):
         raise SystemExit(130) from None
     finally:
         env.close()
+        if eval_env is not None:
+            eval_env.close()
+        if periodic_file is not None:
+            periodic_file.close()
 
 
 def parse_args(argv=None):
@@ -249,6 +304,8 @@ def parse_args(argv=None):
     parser.add_argument("--preset", choices=sorted(PRESETS), default=DEFAULT_PRESET, help="config.py 中的實驗設定")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="訓練用隨機種子")
     parser.add_argument("--out", type=Path, help="訓練輸出目錄；未指定時自動在專案 runs 下建立日期時間資料夾")
+    parser.add_argument("--eval-every", type=int,
+                        help="每幾步存 checkpoint 並定期評估；預設依 preset（B4 = 50,000，其餘 0 = 不做）")
     parser.add_argument("--trace", action="store_true", help="顯示前三步以及自訂獎勵改變的步驟")
     parser.add_argument("--render", action=argparse.BooleanOptionalAction, default=DEFAULT_RENDER,
                         help="顯示遊戲畫面；--no-render 可關閉視窗")

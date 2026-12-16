@@ -81,6 +81,36 @@ def b3_config_test():
           and b3["reward_scale"] == 0.1 and b3["grad_clip"] == 10.0 and b3["lr"] == 1e-4 and b3["target_sync"] == 1000)
 
 
+def b4_config_test():
+    from config import PRESETS, epsilon_at, lr_at
+    b3, b4 = PRESETS["B3"], PRESETS["B4"]
+    changed = sorted(k for k in b4 if b4.get(k) != b3.get(k))
+    check("B4 只改 ε 週期、學習率衰減、定期評估", changed == sorted(
+        ["eps_decay_steps", "lr_decay_start", "lr_end", "eval_every"]))
+    check("B4 設定值", b4["eps_decay_steps"] == 500_000 and b4["lr_decay_start"] == 500_000
+          and b4["lr_end"] == 2.5e-5 and b4["eval_every"] == 50_000 and b4["lr"] == 1e-4)
+    close = lambda a, b: abs(a - b) < 1e-12
+    check("B4 的 ε：第 1 步 1.0、第 250,001 步 0.525、第 500,001 步起 0.05",
+          close(epsilon_at(1, b4), 1.0) and close(epsilon_at(250_001, b4), 0.525)
+          and close(epsilon_at(500_001, b4), 0.05) and close(epsilon_at(1_000_000, b4), 0.05))
+    check("B3 的 ε 不受影響：第 100,001 步已是 0.05", close(epsilon_at(100_001, b3), 0.05))
+
+
+def lr_schedule_test():
+    from config import PRESETS, lr_at
+    b4 = PRESETS["B4"]
+    close = lambda a, b: abs(a - b) < 1e-15
+    check("LR：50 萬步（含）以前固定 1e-4",
+          close(lr_at(1, b4, 1_000_000), 1e-4) and close(lr_at(500_000, b4, 1_000_000), 1e-4))
+    check("LR：75 萬步為 1e-4 與 2.5e-5 的中點 6.25e-5", close(lr_at(750_000, b4, 1_000_000), 6.25e-5))
+    check("LR：第 100 萬步降到 2.5e-5", close(lr_at(1_000_000, b4, 1_000_000), 2.5e-5))
+    check("LR：單調不增", all(lr_at(t, b4, 1_000_000) >= lr_at(t + 10_000, b4, 1_000_000)
+                              for t in range(1, 990_001, 10_000)))
+    check("LR：總步數不超過衰減起點時（例如短測試）維持固定", close(lr_at(2_000, b4, 2_000), 1e-4))
+    check("B1～B3 的學習率全程固定", all(close(lr_at(t, PRESETS[n], 1_000_000), PRESETS[n]["lr"])
+                                    for n in ("B1", "B2", "B3") for t in (1, 500_001, 1_000_000)))
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -157,6 +187,8 @@ if __name__ == "__main__":
     unit_tests()
     config_test()
     b3_config_test()
+    b4_config_test()
+    lr_schedule_test()
     if a.env:
         env_test()
     if a.torch:

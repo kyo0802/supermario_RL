@@ -16,6 +16,60 @@ from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, make_en
                    skip_step, write_csv)
 
 
+EVAL_EPISODES = 10
+
+
+def run_episodes(env, network, device, skip, k, *, epsilon=0.0, rng=None, run_name="", render=False):
+    """跑 10 組共同開局（種子 1000+i、先單格不動 i 格），回傳每回合一列的 dict。
+
+    epsilon=0 為正式的 greedy 評估。epsilon>0 只給 B4 的「微幅隨機 Eval」輔助指標用，
+    隨機數一律取自傳入的 rng（random.Random），不碰全域 random，因此不影響訓練的亂數序列。
+    """
+    noop = SIMPLE_MOVEMENT.index(["NOOP"])
+    n_actions = env.action_space.n
+    rows = []
+    # 每一版都使用相同的 10 組種子和起始等待步數，方便逐回合對照。
+    for index in range(EVAL_EPISODES):
+        seed, initial_noops = 1000 + index, index
+        obs, info = env.reset(seed=seed)
+        max_x = int(info.get("x_pos", 0))
+        cleared = bool(info.get("flag_get", False))
+        steps, frames, raw_return = 0, 0, 0.0
+        terminated = truncated = False
+        # 開局等待以「單格畫面」計，與 A 版完全相同。
+        for _ in range(initial_noops):
+            obs, r, terminated, truncated, info = env.step(noop)
+            if render:
+                display_frame(obs)
+            frames += 1
+            raw_return += r
+            max_x = max(max_x, int(info["x_pos"]))
+            cleared |= bool(info["flag_get"])
+            if terminated or truncated:
+                break
+        stack = FrameStack(k)
+        state = stack.reset(obs)
+        while not (terminated or truncated):
+            # 正式評估固定選最大 Q 值的動作，不加任何隨機性（與 A 版相同）。
+            if epsilon > 0 and rng.random() < epsilon:
+                action = rng.randrange(n_actions)
+            else:
+                action = greedy_action(network, state, device)
+            obs, r, _, terminated, truncated, info, n, step_max_x, step_clear = skip_step(
+                env, action, skip, info, render=render)
+            state = stack.push(obs)
+            steps += 1
+            frames += n
+            raw_return += r
+            max_x = max(max_x, step_max_x)
+            cleared |= step_clear
+        rows.append({"episode": index + 1, "seed": seed, "initial_noops": initial_noops,
+                     "steps": steps, "frames": frames, "max_x": max_x, "clear": int(cleared),
+                     "raw_return": raw_return, "terminated": int(terminated),
+                     "truncated": int(truncated), "run_name": run_name})
+    return rows
+
+
 def evaluate(args):
     if not 10 <= args.max_episode_steps <= MAX_EPISODE_STEPS:
         raise ValueError(f"--max-episode-steps 必須在 10 到 {MAX_EPISODE_STEPS} 之間")
@@ -39,46 +93,9 @@ def evaluate(args):
         network = CustomCNN(input_shape, n_actions, dueling=cfg.get("dueling", False)).to(device)
         network.load_state_dict(snapshot["state_dict"])
         network.eval()
-        noop = SIMPLE_MOVEMENT.index(["NOOP"])
-        rows = []
-
-        # 每一版都使用相同的 10 組種子和起始等待步數，方便逐回合對照。
-        for index in range(10):
-            seed, initial_noops = 1000 + index, index
-            obs, info = env.reset(seed=seed)
-            max_x = int(info.get("x_pos", 0))
-            cleared = bool(info.get("flag_get", False))
-            steps, frames, raw_return = 0, 0, 0.0
-            terminated = truncated = False
-            # 開局等待以「單格畫面」計，與 A 版完全相同。
-            for _ in range(initial_noops):
-                obs, r, terminated, truncated, info = env.step(noop)
-                if args.render:
-                    display_frame(obs)
-                frames += 1
-                raw_return += r
-                max_x = max(max_x, int(info["x_pos"]))
-                cleared |= bool(info["flag_get"])
-                if terminated or truncated:
-                    break
-            stack = FrameStack(k)
-            state = stack.reset(obs)
-            while not (terminated or truncated):
-                # 固定選最大 Q 值的動作，不加任何隨機性（與 A 版相同）。
-                action = greedy_action(network, state, device)
-                obs, r, _, terminated, truncated, info, n, step_max_x, step_clear = skip_step(
-                    env, action, skip, info, render=args.render)
-                state = stack.push(obs)
-                steps += 1
-                frames += n
-                raw_return += r
-                max_x = max(max_x, step_max_x)
-                cleared |= step_clear
-            rows.append({"episode": index + 1, "seed": seed, "initial_noops": initial_noops,
-                         "steps": steps, "frames": frames, "max_x": max_x, "clear": int(cleared),
-                         "raw_return": raw_return, "terminated": int(terminated),
-                         "truncated": int(truncated), "run_name": run_name})
-            print(f"episode={index + 1} max_x={max_x} clear={int(cleared)} steps={steps} frames={frames}")
+        rows = run_episodes(env, network, device, skip, k, run_name=run_name, render=args.render)
+        for r in rows:
+            print(f"episode={r['episode']} max_x={r['max_x']} clear={r['clear']} steps={r['steps']} frames={r['frames']}")
     finally:
         env.close()
 
