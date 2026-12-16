@@ -1,0 +1,5 @@
+﻿env_step,episode,episode_steps,raw_return,custom_return,max_x,clear,end_reason,run_name,mode,total_raw_return,total_custom_return,best_x,clears
+5000,1,5000,435.0,435.0,723,0,truncated,custom_20261215_142307,custom,435.0,435.0,723,0
+10000,2,5000,434.0,434.0,723,0,truncated,custom_20261215_142307,custom,869.0,869.0,723,0
+15000,3,5000,434.0,434.0,722,0,truncated,custom_20261215_142307,custom,1303.0,1303.0,723,0
+20000,4,5000,434.0,434.0,723,0,truncated,custom_20261215_142307,custom,1737.0,1737.0,723,0

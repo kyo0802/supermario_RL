@@ -1,0 +1,106 @@
+"""以十組共同開局與固定權重進行 greedy 評估（B 版：依權重檔的 frame_skip / frame_stack 重建輸入）。
+
+開局條件與 A 版完全相同：第 i 組種子 1000+i，先以「單格畫面」不動 i 格，之後才開始跳幀決策。
+--max-episode-steps 以畫面格數計，預設 5,000 格，與 A 版相同。
+"""
+import argparse
+from pathlib import Path
+from statistics import mean
+
+import torch
+from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
+
+from DQN import greedy_action
+from model import CustomCNN
+from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, make_env,
+                   skip_step, write_csv)
+
+
+def evaluate(args):
+    if not 10 <= args.max_episode_steps <= MAX_EPISODE_STEPS:
+        raise ValueError(f"--max-episode-steps 必須在 10 到 {MAX_EPISODE_STEPS} 之間")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cpu":
+        torch.set_num_threads(min(2, torch.get_num_threads()))
+    snapshot = torch.load(args.checkpoint, map_location=device, weights_only=True)
+    # 優先採用訓練時保存的名稱。舊版權重沒有此欄位時，改用權重所在的資料夾名稱。
+    run_name = snapshot.get("run_name", args.checkpoint.resolve().parent.name)
+    print(f"評估 {run_name}，訓練獎勵模式 {snapshot['mode']}，權重檔 {args.checkpoint}")
+    env = make_env(max_episode_steps=args.max_episode_steps)
+    try:
+        n_actions = env.action_space.n
+        cfg = snapshot.get("config", {"frame_skip": 1, "frame_stack": 1})
+        skip, k = cfg["frame_skip"], cfg["frame_stack"]
+        input_shape = (k, 84, 84)
+        if (snapshot["env_id"] != ENV_ID or snapshot["n_actions"] != n_actions
+                or tuple(snapshot["input_shape"]) != input_shape):
+            raise ValueError("權重檔的環境、觀測或動作空間與評估環境不符")
+        print(f"preset={snapshot.get('preset', 'A')} frame_skip={skip} frame_stack={k}")
+        network = CustomCNN(input_shape, n_actions).to(device)
+        network.load_state_dict(snapshot["state_dict"])
+        network.eval()
+        noop = SIMPLE_MOVEMENT.index(["NOOP"])
+        rows = []
+
+        # 每一版都使用相同的 10 組種子和起始等待步數，方便逐回合對照。
+        for index in range(10):
+            seed, initial_noops = 1000 + index, index
+            obs, info = env.reset(seed=seed)
+            max_x = int(info.get("x_pos", 0))
+            cleared = bool(info.get("flag_get", False))
+            steps, frames, raw_return = 0, 0, 0.0
+            terminated = truncated = False
+            # 開局等待以「單格畫面」計，與 A 版完全相同。
+            for _ in range(initial_noops):
+                obs, r, terminated, truncated, info = env.step(noop)
+                if args.render:
+                    display_frame(obs)
+                frames += 1
+                raw_return += r
+                max_x = max(max_x, int(info["x_pos"]))
+                cleared |= bool(info["flag_get"])
+                if terminated or truncated:
+                    break
+            stack = FrameStack(k)
+            state = stack.reset(obs)
+            while not (terminated or truncated):
+                # 固定選最大 Q 值的動作，不加任何隨機性（與 A 版相同）。
+                action = greedy_action(network, state, device)
+                obs, r, _, terminated, truncated, info, n, step_max_x, step_clear = skip_step(
+                    env, action, skip, info, render=args.render)
+                state = stack.push(obs)
+                steps += 1
+                frames += n
+                raw_return += r
+                max_x = max(max_x, step_max_x)
+                cleared |= step_clear
+            rows.append({"episode": index + 1, "seed": seed, "initial_noops": initial_noops,
+                         "steps": steps, "frames": frames, "max_x": max_x, "clear": int(cleared),
+                         "raw_return": raw_return, "terminated": int(terminated),
+                         "truncated": int(truncated), "run_name": run_name})
+            print(f"episode={index + 1} max_x={max_x} clear={int(cleared)} steps={steps} frames={frames}")
+    finally:
+        env.close()
+
+    # 錄影時另指定 --out runs/demo，可保留正式評估的 CSV 和原本的訓練名稱。
+    folder = args.out or args.checkpoint.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    summary = {"mode": snapshot["mode"], "preset": snapshot.get("preset", "A"),
+               "training_frames": snapshot.get("env_frames", snapshot["steps"]), "training_seed": snapshot["seed"],
+               "training_steps": snapshot["steps"], "max_episode_steps": args.max_episode_steps,
+               "episodes": len(rows), "mean_max_x": mean(r["max_x"] for r in rows),
+               "clears": sum(r["clear"] for r in rows)}
+    summary["clear_rate"] = summary["clears"] / len(rows)
+    summary["run_name"] = run_name
+    write_csv(folder / "eval_episodes.csv", rows)
+    write_csv(folder / "eval_summary.csv", [summary])
+    print(f"mean_max_x={summary['mean_max_x']:.2f}  clears={summary['clears']}/{len(rows)}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--out", type=Path, help="評估輸出目錄，預設為權重檔所在處")
+    parser.add_argument("--render", action="store_true", help="開啟遊戲畫面供錄影")
+    parser.add_argument("--max-episode-steps", type=int, default=MAX_EPISODE_STEPS)
+    evaluate(parser.parse_args())

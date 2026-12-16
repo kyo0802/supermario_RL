@@ -1,0 +1,2 @@
+﻿env_step,episode,episode_steps,raw_return,custom_return,max_x,clear,end_reason,run_name,mode,total_raw_return,total_custom_return,best_x,clears
+500,1,500,149.0,149.0,214,0,budget,try,custom,149.0,149.0,214,0

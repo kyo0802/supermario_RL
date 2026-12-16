@@ -1,0 +1,146 @@
+"""訓練與測試共用環境建置及影像前處理。"""
+from pathlib import Path
+import csv
+import os
+import shutil
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import cv2
+import gymnasium as gym
+import gym_super_mario_bros  # 匯入時註冊 SuperMarioBros 環境
+from gym_super_mario_bros import smb_env
+from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
+from nes_py.wrappers import JoypadSpace
+
+ENV_ID = "SuperMarioBros-1-1-v0"
+# A 版的單張輸入形狀。B 版的輸入形狀由 config.py 的 frame_stack 決定：(frame_stack, 84, 84)。
+INPUT_SHAPE = (1, 84, 84)
+# 單一回合上限，以「畫面格數」計（TimeLimit 包在跳幀之內），A、B 兩版相同。
+MAX_EPISODE_STEPS = 5000
+
+
+def make_env(max_episode_steps=MAX_EPISODE_STEPS):
+    # 顯示 RGB 影格由 OpenCV 處理，避免 pyglet 舊版視窗和 CPython 3.13 不相容。
+    options = {"max_episode_steps": max_episode_steps}
+    rom = Path(smb_env.smb1_rom_path())
+    if os.name == "nt" and not str(rom).isascii():
+        # nes-py 9.0.1 的 Windows 原生載入器需要 ASCII 路徑。只在本機初始化時
+        # 使用已安裝套件的素材，完成後立即移除暫存副本。
+        with TemporaryDirectory(prefix="mario-", dir=".") as directory:
+            temp_rom = Path(directory) / "level.nes"
+            shutil.copyfile(rom, temp_rom)
+            with patch.object(smb_env, "smb1_rom_path", return_value=os.path.relpath(temp_rom)):
+                env = gym.make(ENV_ID, **options)
+    else:
+        env = gym.make(ENV_ID, **options)
+    # 將動作索引對應到按鍵組合。訓練與測試必須沿用相同的動作順序。
+    return JoypadSpace(env, SIMPLE_MOVEMENT)
+
+
+def preprocess_frame(frame):
+    """(H,W,3) RGB → (1,84,84) uint8，模型收到 batch 後才正規化。"""
+    gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+    # 灰階影像只有高和寬。[None, :, :] 在最前方加上通道維度，批次維度由 DQN.py 補上。
+    return cv2.resize(gray, (84, 84))[None, :, :]
+
+
+def display_frame(frame):
+    cv2.imshow("Mario RL", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+    if cv2.waitKey(1) & 0xff in (27, ord("q")):
+        raise KeyboardInterrupt
+
+
+def write_csv(path, rows):
+    """先完整寫好再更新既有檔案。"""
+    path = Path(path)
+    temp = path.with_suffix(".tmp")
+    with temp.open("w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    temp.replace(path)
+
+
+# ---------------- B 版新增：跳幀與畫面堆疊 ----------------
+from collections import deque
+
+import numpy as np
+
+
+def gray84(frame):
+    """(H,W,3) RGB → (84,84) uint8 灰階。B 版堆疊時每張畫面只存一次。"""
+    return cv2.resize(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY), (84, 84))
+
+
+class FrameStack:
+    """保存最近 k 個決策步的灰階畫面。reset 時用第一張畫面填滿，避免沿用上一回合的歷史。"""
+
+    def __init__(self, k):
+        self.k = k
+        self.frames = deque(maxlen=k)
+
+    def reset(self, frame):
+        gray = gray84(frame)
+        self.frames.clear()
+        for _ in range(self.k):
+            self.frames.append(gray)
+        return self.state()
+
+    def push(self, frame):
+        self.frames.append(gray84(frame))
+        return self.state()
+
+    def state(self):
+        # 回傳 k 張畫面的參照（tuple），不複製像素；Replay Buffer 因此每張畫面只佔一份記憶體。
+        return tuple(self.frames)
+
+
+def skip_step(env, action, skip, prev_info, reward_fn=None, render=False):
+    """同一個動作連按 skip 格畫面。
+
+    - 原始獎勵逐格加總；若給 reward_fn（custom_reward），也逐格以 (前一格, 這一格) 計算再加總，
+      所以 A 版 reward.py 的每條規則在 B 版的意義完全相同（例如停滯仍是每格 -0.1）。
+    - 回傳畫面為最後 2 格的像素最大值，消除 NES 精靈閃爍。
+    - 途中終止或截斷就提早結束。
+    """
+    raw = shaped = 0.0
+    last = []
+    info = prev_info
+    terminated = truncated = False
+    frames = 0
+    max_x = int(prev_info.get("x_pos", 0))
+    cleared = False
+    for _ in range(skip):
+        obs, r, terminated, truncated, new_info = env.step(action)
+        frames += 1
+        if render:
+            display_frame(obs)
+        raw += r
+        if reward_fn is not None:
+            shaped += reward_fn(r, info, new_info)
+        info = new_info
+        max_x = max(max_x, int(info["x_pos"]))
+        cleared |= bool(info["flag_get"])
+        last = (last + [obs])[-2:]
+        if terminated or truncated:
+            break
+    obs = np.maximum(last[0], last[-1]) if len(last) == 2 else last[-1]
+    return obs, raw, shaped, terminated, truncated, info, frames, max_x, cleared
+
+
+if __name__ == "__main__":
+    # 直接執行本檔可檢查環境、影像與動作。這一步不會訓練模型。
+    env = make_env()
+    try:
+        observation, info = env.reset(seed=123)
+        print("reset RGB:", observation.shape, observation.dtype)
+        print("reset 回傳的 info 欄位", sorted(info))
+        observation, reward, terminated, truncated, info = env.step(0)
+        print("step 回傳的 info 欄位", sorted(info))
+        print("model input:", preprocess_frame(observation).shape)
+        print("actions:", env.action_space.n, "raw reward:", reward)
+        print("terminated:", terminated, "truncated:", truncated,
+              "x_pos:", info["x_pos"], "flag_get:", info["flag_get"])
+    finally:
+        env.close()

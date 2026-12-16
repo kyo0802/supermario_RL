@@ -1,0 +1,2 @@
+﻿mode,training_seed,training_steps,max_episode_steps,episodes,mean_max_x,clears,clear_rate,run_name
+custom,42,500,5000,10,40,0,0.0,try

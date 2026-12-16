@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.tmp
+*.log
+*.err
+_backup_original/
+B_version/runs/B2/
+B_version/runs/B2_smoke/
