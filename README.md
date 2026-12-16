@@ -1,22 +1,27 @@
 # Super Mario 1-1 強化學習期末專題（方案一）
 
 成大電機「電腦視覺深度學習實作與應用」115-1 期末專題。
-用 DQN 訓練 Mario 通過 Super Mario Bros. 1-1：先做**基準版 A**，再做**改良版 B**，以相同的訓練畫面數與相同的 10 組測試開局比較兩版。
+用 DQN 訓練 Mario 通過 Super Mario Bros. 1-1：先做**基準版 A**，再做**改良版 B**，以相同的決策數（每版 100 萬步）與相同的 10 組測試開局比較兩版。
 
 - 成果簡報錄影（Google 雲端）：**TODO：上傳後貼連結**
 - 詳細實驗紀錄：[`experiments.md`](experiments.md)
 
 ## 結果摘要
 
-| 版本 | 改動（相對前一組） | 訓練畫面 | eval mean_max_x | eval 通關 | 權重 |
-|---|---|---|---|---|---|
-| A | 起始程式的 DQN、單張灰階 (1,84,84)，只改 `reward.py`（10 條規則） | 1,000,000 | 271.8 | 0/10 | `A_version/runs/A/model.pt` |
-| B1 | + 跳幀 4（最後 2 格取最大值）+ 堆疊 4 張 (4,84,84) | 997,593 | 306.5 | 0/10 | `B_version/runs/B1/model.pt` |
-| B2 | + Buffer 10 萬、ε 1.0→0.05、暖身 1 萬步、訓練卡住截斷 | 997,828 | 435.8 | 0/10 | `B_version/runs/B2/model.pt` |
-| B3 | + Double DQN、Dueling、n-step 3、Huber、獎勵 ÷10、lr 1e-4、目標同步 1000、梯度裁切 | 997,727 | **676.3** | 0/10 | `B_version/runs/B3/model.pt` |
+每一版都訓練 **1,000,000 個決策**。A 版 1 個決策 = 1 格畫面；B 版跳幀 4，約 4,000,000 格畫面。
+B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改動）；B4 是在 B3 之上加長跑穩定性設定的最終 B 版。
+
+| 版本 | 改動（相對前一組） | 決策 / 畫面 | 訓練通關 | eval mean_max_x | eval 通關 | 權重 |
+|---|---|---|---|---|---|---|
+| A | 起始程式的 DQN、單張灰階 (1,84,84)，只改 `reward.py`（10 條規則） | 1,000,000 / 1,000,000 | 0 | 271.8 | 0/10 | `A_version/runs/A/model.pt` |
+| B1 | + 跳幀 4（最後 2 格取最大值）+ 堆疊 4 張 (4,84,84) | 1,000,000 / 3,991,440 | 1 | 435.0 | 0/10 | `B_version/runs/B1/model.pt` |
+| B2 | + Buffer 10 萬、ε 1.0→0.05、暖身 1 萬步、訓練卡住截斷 | 1,000,000 / 3,992,237 | 0 | 417.7 | 0/10 | `B_version/runs/B2/model.pt` |
+| B3 | + Double DQN、Dueling、n-step 3、Huber、獎勵 ÷10、lr 1e-4、目標同步 1000、梯度裁切 | 1,000,000 / 3,992,513 | 28 | **1708.8** | 0/10 | `B_version/runs/B3/model.pt` |
+| B4 | + ε 遞減拉長到 50 萬步、後半段 LR 線性降到 1/4、每 5 萬步存檔 + 定期評估 | 訓練中 | | | | `B_version/runs/B4/model.pt` |
 
 比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。
-訓練曲線（橫軸為遊戲畫面數）：`A_version/runs/A/train_curve.png`、`B_version/runs/B2/compare_A_B1_B2.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`。
+訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`。
+早期「畫面數對齊」（B 版 250,000 步 ≈ 100 萬格）的結果保留在 git tag `B1-done` / `B2-done` / `B3-done`，數據見 `experiments.md` 附錄。
 
 ## 資料夾結構
 
@@ -25,12 +30,13 @@ A_version/            A 版（凍結，不再修改）
   reward.py           10 條獎勵規則（金幣 + 9 條自訂）
   check_reward.py     規則的單元測試（33 個案例）
   runs/A/             權重、train.csv、eval_episodes.csv、eval_summary.csv、訓練曲線
-B_version/            B 版（同一份程式，用 --preset 切換 B1 / B2 / B3）
+B_version/            B 版（同一份程式，用 --preset 切換 B1 / B2 / B3 / B4）
   config.py           各組實驗的超參數設定
   utils.py            新增 skip_step（跳幀，獎勵逐格加總）與 FrameStack（畫面堆疊）
-  DQN.py / run.py     ε 遞減、暖身、卡住截斷、Double / n-step 等
+  DQN.py / run.py     ε 遞減、暖身、卡住截斷、Double / n-step、LR 排程、定期存檔與評估等
   eval.py             依權重檔記錄的設定重建輸入，開局條件與 A 版相同
   test_b.py           B 版新增功能的測試
+  plot_train.py       訓練曲線比較圖；plot_periodic.py 畫 B4 的定期評估
   runs/B1, B2, ...    各組結果
 2026_RL_Mario_Starter/  原始起始程式（含 A 版開發時的試跑 runs/A_try）
 experiments.md        每組實驗的指令、數據與分析
@@ -63,13 +69,14 @@ python run.py --reward custom --steps 1000000 --seed 42 --out runs/A --no-render
 python eval.py --checkpoint runs/A/model.pt
 ```
 
-**B 版**（1 步 = 4 格畫面，所以 250,000 步 = 1,000,000 格畫面，與 A 版對齊）
+**B 版**（1 步 = 4 格畫面；100 萬步約 400 萬格畫面，決策數與 A 版對齊）
 ```powershell
 python test_b.py --env --torch
 python check_reward.py --replay --expect-coin 0.25
-python run.py --preset B1 --reward custom --steps 250000 --seed 42 --out runs/B1 --no-render
+python run.py --preset B1 --reward custom --steps 1000000 --seed 42 --out runs/B1 --no-render
 python eval.py --checkpoint runs/B1/model.pt
-# B2、B3 同上，把 B1 換成 B2 / B3
+# B2、B3、B4 同上，把 B1 換成 B2 / B3 / B4（B4 會另外產生 runs/B4/ckpt/ 與 periodic_eval.csv）
+python plot_periodic.py runs/B4/periodic_eval.csv
 ```
 
 **只看權重怎麼玩**（不覆蓋正式結果）
@@ -85,10 +92,11 @@ python plot_train.py ..\A_version\runs\A\train.csv runs\B1\train.csv runs\B2\tra
 ## 公平比較的設定
 
 - 同一關卡（SuperMarioBros-1-1-v0）、同一份 `reward.py`、`--reward custom`、seed 42。
-- 訓練量以**遊戲畫面數**對齊：A 100 萬步 × 1 格；B 25 萬步 × 4 格。
+- 訓練量以**決策數**對齊：A、B 都是 100 萬個決策（網路更新次數相同）；A 1 個決策 = 1 格畫面，B 跳幀 4 所以約看到 400 萬格畫面，這是跳幀本身的效果。
 - 測試：`eval.py` 預設值，10 組開局（種子 1000+i，先以單格畫面不動 i 格），每回合上限 5,000 格畫面，固定選最大 Q 值（不加隨機）。
 - B 版的跳幀把原始獎勵與自訂獎勵都逐格計算再加總，所以規則的意義和 A 版相同。
 - 「訓練卡住截斷」只在訓練時使用，eval 不變。
+- 每一版的正式成績都是訓練結束時的最終 `model.pt`。B4 的定期評估用同一組測試種子，只當輔助觀察，不拿來挑模型。
 
 ## A 版獎勵規則（`reward.py`）
 

@@ -1,2 +1,2 @@
 ﻿mode,preset,training_frames,training_seed,training_steps,max_episode_steps,episodes,mean_max_x,clears,clear_rate,run_name
-custom,B3,997727,42,250000,5000,10,676.3,0,0.0,B3
+custom,B3,3992513,42,1000000,5000,10,1708.8,0,0.0,B3
