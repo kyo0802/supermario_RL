@@ -61,13 +61,37 @@ B4 = dict(
     eval_every=50_000,        # 每 5 萬步存一份獨立權重，並在另一個環境跑 greedy 與 ε=0.05 各 10 回合
 )
 
-PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4}
+# B5：在 B3 之上只改一件事（與 B3 單一變因比較）：訓練時「卡住」不再是 truncated，
+# 而是 terminated（不 bootstrap）並額外扣一次死亡分數。動機：B3 的 greedy eval 會在第一座階梯前
+# 停下不動到 5,000 格用完——停滯每步只扣一點，折扣加總後和「跳失敗死亡」差不多，原地不動成了局部最佳。
+# 讓「卡住」在訓練中等同死亡，模型才會知道原地不動的代價。eval 與 reward.py 都不變。
+B5 = dict(
+    B3,
+    stuck_terminal=True,      # 卡住 stuck_limit 步 → 回合以 terminated 結束（TD 目標不 bootstrap）
+    stuck_penalty=-25.0,      # = reward.DEATH_PENALTY，在 reward_scale 之前加到自訂獎勵，每回合最多一次
+)
+
+PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5}
 
 
 def epsilon_at(step, cfg):
     """第 step 步（從 1 起算）的 ε：前 eps_decay_steps 步線性遞減，之後固定 eps_end。"""
     frac = min(1.0, (step - 1) / max(1, cfg["eps_decay_steps"]))
     return cfg["eps_start"] + frac * (cfg["eps_end"] - cfg["eps_start"])
+
+
+def stuck_outcome(cfg, since_progress, terminated, truncated, shaped):
+    """訓練時的卡住處理。回傳 (terminated, truncated, shaped, reason)；reason 為 None 表示沒卡住。
+
+    B2～B4：連續 stuck_limit 步沒有刷新最遠位置 → truncated（仍 bootstrap），reason="stuck"。
+    B5（stuck_terminal=True）：改成 terminated 並在自訂獎勵加 stuck_penalty 一次，reason="stuck_death"。
+    回合本來就因死亡結束時不算卡住。沒有 stuck_terminal 的設定行為與之前完全相同。
+    """
+    if not cfg["stuck_limit"] or since_progress < cfg["stuck_limit"] or terminated:
+        return terminated, truncated, shaped, None
+    if cfg.get("stuck_terminal", False):
+        return True, truncated, shaped + cfg["stuck_penalty"], "stuck_death"
+    return terminated, True, shaped, "stuck"
 
 
 def lr_at(step, cfg, total_steps):

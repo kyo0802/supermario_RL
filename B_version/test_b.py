@@ -111,6 +111,34 @@ def lr_schedule_test():
                                     for n in ("B1", "B2", "B3") for t in (1, 500_001, 1_000_000)))
 
 
+def b5_config_test():
+    from config import PRESETS, stuck_outcome
+    from reward import DEATH_PENALTY
+    b3, b5 = PRESETS["B3"], PRESETS["B5"]
+    changed = sorted(k for k in b5 if b5.get(k) != b3.get(k))
+    check("B5 只比 B3 多「卡住 = 死亡」兩個設定", changed == ["stuck_penalty", "stuck_terminal"])
+    check("B5 設定值：卡住 terminated、扣分 = reward.DEATH_PENALTY",
+          b5["stuck_terminal"] is True and b5["stuck_penalty"] == DEATH_PENALTY == -25.0 and b5["stuck_limit"] == 100)
+    check("B1～B4 沒有開啟 stuck_terminal", not any(PRESETS[n].get("stuck_terminal") for n in ("B1", "B2", "B3", "B4")))
+    # (cfg, since_progress, terminated, truncated, shaped) -> (terminated, truncated, shaped, reason)
+    check("B5：未達 100 步不處理", stuck_outcome(b5, 99, False, False, 1.0) == (False, False, 1.0, None))
+    check("B5：第 100 步 → terminated、扣 25 一次、原因 stuck_death",
+          stuck_outcome(b5, 100, False, False, 1.0) == (True, False, -24.0, "stuck_death"))
+    check("B5：本來就死亡的那一步不再加扣", stuck_outcome(b5, 100, True, False, -50.0) == (True, False, -50.0, None))
+    check("B3：卡住仍是 truncated、不扣分（行為與之前相同）",
+          stuck_outcome(b3, 100, False, False, 1.0) == (False, True, 1.0, "stuck"))
+    check("B1：沒有卡住截斷", stuck_outcome(PRESETS["B1"], 10_000, False, False, 1.0) == (False, False, 1.0, None))
+    # 「只扣一次」：模擬 B5 一個回合，卡住後回合結束，整回合只會有一步帶扣分。
+    since, penalties = 0, 0
+    for _ in range(300):
+        since += 1
+        term, _trunc, shaped, reason = stuck_outcome(b5, since, False, False, 0.0)
+        penalties += shaped == -25.0
+        if term:
+            break
+    check("B5：一個回合只扣一次（卡住當步回合就結束）", penalties == 1 and since == 100)
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -189,6 +217,7 @@ if __name__ == "__main__":
     b3_config_test()
     b4_config_test()
     lr_schedule_test()
+    b5_config_test()
     if a.env:
         env_test()
     if a.torch:

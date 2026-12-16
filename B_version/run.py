@@ -16,7 +16,7 @@ import torch
 from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from reward import custom_reward
-from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, epsilon_at, lr_at
+from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, epsilon_at, lr_at, stuck_outcome
 from eval import run_episodes
 from utils import ENV_ID, FrameStack, make_env, skip_step
 
@@ -200,13 +200,12 @@ def train(args):
                     env, action, skip, prev_info, reward_fn=custom_reward, render=args.render)
                 next_state = stack.push(obs)
                 # 卡住截斷（只在訓練）：連續 stuck_limit 步沒有刷新本回合最遠位置就結束回合。
-                # 設為 truncated 而不是 terminated，TD 目標仍會 bootstrap，模型不會以為「卡住 = 遊戲結束」。
+                # B2～B4 設為 truncated，TD 目標仍會 bootstrap；B5 改成 terminated 並扣一次死亡分數（見 config.B5）。
                 if step_max_x > max_x:
                     since_progress = 0
                 else:
                     since_progress += 1
-                stuck = bool(cfg["stuck_limit"]) and since_progress >= cfg["stuck_limit"] and not terminated
-                truncated = truncated or stuck
+                terminated, truncated, shaped, stuck = stuck_outcome(cfg, since_progress, terminated, truncated, shaped)
                 train_reward = float(env_reward if args.reward == "base" else shaped)
                 train_reward *= cfg["reward_scale"]
                 if nstep is None:
@@ -246,7 +245,7 @@ def train(args):
                     print_progress(**last_progress)
                     last_report = now
                 if new_episode or step == args.steps:
-                    reason = ("terminated" if terminated else "stuck" if stuck else
+                    reason = (stuck if stuck else "terminated" if terminated else
                               "truncated" if truncated else "budget")
                     writer.writerow((step, env_frames, episode, ep_steps, ep_frames, raw_return,
                                      shaped_return, max_x, int(cleared), reason, run_name, args.reward,
