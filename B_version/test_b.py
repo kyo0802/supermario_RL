@@ -164,15 +164,18 @@ def b6_b7_test():
           not any(PRESETS[n].get("jump_release") or PRESETS[n].get("stuck_explore_after") for n in ("B1", "B2", "B3", "B4", "B5")))
     # SIMPLE_MOVEMENT：0 NOOP、1 right、2 right+A、3 right+B、4 right+A+B、5 A、6 left
     check("去掉 A 的對應：right+A→right、right+A+B→right+B、A→NOOP", RELEASE_A == {2: 1, 4: 3, 5: 0})
-    check("只有上一步和這一步都含 A 才放開",
-          jump_release_first(2, 2) == 1 and jump_release_first(5, 4) == 3 and jump_release_first(4, 5) == 0
-          and jump_release_first(None, 2) is None and jump_release_first(1, 2) is None
-          and jump_release_first(2, 1) is None and jump_release_first(6, 6) is None)
+    check("在地面上，只有上一步和這一步都含 A 才放開",
+          jump_release_first(2, 2, True) == 1 and jump_release_first(5, 4, True) == 3
+          and jump_release_first(4, 5, True) == 0 and jump_release_first(None, 2, True) is None
+          and jump_release_first(1, 2, True) is None and jump_release_first(2, 1, True) is None
+          and jump_release_first(6, 6, True) is None)
+    check("在空中連續選 A 不放開（保留長跳）", all(jump_release_first(p, a, False) is None
+                                               for p in (2, 4, 5) for a in (2, 4, 5)))
     env = RecordEnv()
-    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(2, 2))
+    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(2, 2, True))
     check("B6 只改 4 格中的第一格", env.actions == [1, 2, 2, 2])
     env = RecordEnv()
-    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(1, 2))
+    skip_step(env, 2, 4, {"x_pos": 40, "flag_get": False}, first_action=jump_release_first(1, 2, True))
     check("上一步不含 A 時 4 格都照原動作", env.actions == [2, 2, 2, 2])
 
     check("B7：卡住 30 步以內 ε 照排程", abs(explore_epsilon(600_000, b7, 30) - 0.05) < 1e-12)
@@ -198,6 +201,29 @@ def env_test():
     _, raw, shaped, *_rest = skip_step(env2, 3, 4, info2, reward_fn=custom_reward)
     check("真環境：跳幀的自訂獎勵 = 逐格加總", abs(total - shaped) < 1e-9)
     env.close(); env2.close()
+
+    # B6：連續選 right+A 時，放開版仍要跳得和一直按住一樣高（約 64 像素），落地後還會再跳。
+    from utils import jump_release_first, on_ground
+    heights = {}
+    for release in (False, True):
+        env = make_env()
+        obs, info = env.reset(seed=0)
+        for _ in range(10):
+            obs, _r, _t, _tr, info = env.step(0)
+        prev, ys = None, []
+        for _ in range(24):
+            first = jump_release_first(prev, 2, on_ground(env)) if release else None
+            obs, *_x, info, _n, _mx, _cl = skip_step(env, 2, 4, info, first_action=first)
+            prev = 2
+            ys.append(int(info["y_pos"]))
+        env.close()
+        heights[release] = ys
+    hold, rel = heights[False], heights[True]
+    check(f"真環境：B6 放開版的最高跳躍 {max(rel) - 79} 像素，不低於一直按住的 {max(hold) - 79} 像素",
+          max(rel) - 79 >= 60 and max(rel) >= max(hold))
+    landed = rel.index(79) if 79 in rel else len(rel)
+    check("真環境：B6 落地後一直選 right+A 會再跳；一直按住則停在地面",
+          any(y > 79 for y in rel[landed + 1:]) and all(y == 79 for y in hold[hold.index(79):]))
 
 
 def torch_test():
@@ -261,6 +287,9 @@ def torch_test():
     class EvalEnv(RecordEnv):
         class action_space:
             n = 7
+
+        class unwrapped:  # 假環境：Mario 一直站在地面（RAM 0x1D = 0）
+            ram = np.zeros(0x800, np.uint8)
 
         def reset(self, seed=None):
             self.t, self.actions = 0, []

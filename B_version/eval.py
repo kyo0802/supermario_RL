@@ -12,7 +12,7 @@ from gym_super_mario_bros.actions import SIMPLE_MOVEMENT
 
 from DQN import greedy_action
 from model import CustomCNN
-from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, jump_release_first, make_env,
+from utils import (ENV_ID, MAX_EPISODE_STEPS, FrameStack, display_frame, jump_release_first, make_env, on_ground,
                    skip_step, write_csv)
 
 
@@ -58,7 +58,7 @@ def run_episodes(env, network, device, skip, k, *, epsilon=0.0, rng=None, run_na
                 action = rng.randrange(n_actions)
             else:
                 action = greedy_action(network, state, device)
-            first = jump_release_first(prev_action, action) if jump_release else None
+            first = jump_release_first(prev_action, action, on_ground(env)) if jump_release else None
             obs, r, _, terminated, truncated, info, n, step_max_x, step_clear = skip_step(
                 env, action, skip, info, render=render, first_action=first)
             prev_action = action
@@ -99,7 +99,7 @@ def evaluate(args):
         network.load_state_dict(snapshot["state_dict"])
         network.eval()
         if cfg.get("jump_release", False):
-            print("jump_release=True：連續選含 A 的動作時第一格放開 A（與訓練相同的動作介面）")
+            print("jump_release=True：站在地面上又連續選含 A 的動作時，第一格放開 A（與訓練相同的動作介面）")
         rows = run_episodes(env, network, device, skip, k, run_name=run_name, render=args.render,
                             jump_release=cfg.get("jump_release", False))
         for r in rows:

@@ -106,13 +106,24 @@ def _without_a(buttons):
 RELEASE_A = {i: _without_a(b) for i, b in enumerate(SIMPLE_MOVEMENT) if "A" in b}
 
 
-def jump_release_first(prev_action, action):
-    """B6 跳躍自動放開：上一個決策與這一個決策都含 A 時，回傳第一格要按的「去掉 A」動作，否則 None。
+PLAYER_FLOAT_STATE = 0x001D  # NES RAM：Mario 的空中狀態，0 = 站在地面，1 = 跳躍中，2 = 下落
 
-    NES 的 A 要放開再按才會再跳；連續選含 A 的動作時，在這一步的第一格放開 A，讓「一直選跳」真的會再跳。
+
+def on_ground(env):
+    """決策當下 Mario 是否站在地面上（讀 NES RAM 0x1D）。"""
+    return int(env.unwrapped.ram[PLAYER_FLOAT_STATE]) == 0
+
+
+def jump_release_first(prev_action, action, grounded):
+    """B6 跳躍自動放開：上一個與這一個決策都含 A、而且 Mario 此刻站在地面上時，
+    回傳第一格要按的「去掉 A」動作，否則 None。
+
+    NES 的 A 要放開再按才會再跳；落地後連續選含 A 的動作時，在這一步的第一格放開 A，讓「一直選跳」真的會再跳。
+    在空中不放開：跳多高取決於 A 按住多久，空中放開會把長跳切斷（第一版沒有這個條件，最高只跳 33 像素，
+    按住可跳 64 像素，過不了高水管；見 experiments.md）。
     這是代理人的動作介面（和跳幀一樣），訓練與 eval 都要套用，不是改測試規則。
     """
-    if prev_action is not None and prev_action in RELEASE_A and action in RELEASE_A:
+    if grounded and prev_action is not None and prev_action in RELEASE_A and action in RELEASE_A:
         return RELEASE_A[action]
     return None
 

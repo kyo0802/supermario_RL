@@ -18,7 +18,7 @@ from model import CustomCNN
 from reward import custom_reward
 from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, stuck_outcome
 from eval import run_episodes
-from utils import ENV_ID, FrameStack, jump_release_first, make_env, skip_step
+from utils import ENV_ID, FrameStack, jump_release_first, make_env, on_ground, skip_step
 
 
 # 直接按 VS Code 右上角「執行 Python 檔案」時，使用這組設定。
@@ -201,7 +201,7 @@ def train(args):
                 # 連按 skip 格畫面；原始獎勵與自訂獎勵都逐格計算後加總（reward.py 與 A 版相同）。
                 obs, env_reward, shaped, terminated, truncated, info, frames, step_max_x, step_clear = skip_step(
                     env, action, skip, prev_info, reward_fn=custom_reward, render=args.render,
-                    first_action=jump_release_first(prev_action, action) if jump_release else None)
+                    first_action=jump_release_first(prev_action, action, on_ground(env)) if jump_release else None)
                 prev_action = action
                 next_state = stack.push(obs)
                 # 卡住截斷（只在訓練）：連續 stuck_limit 步沒有刷新本回合最遠位置就結束回合。
