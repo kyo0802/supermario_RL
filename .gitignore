@@ -6,3 +6,4 @@ __pycache__/
 _backup_original/
 B_version/runs/B2/
 B_version/runs/B2_smoke/
+*.pdf
