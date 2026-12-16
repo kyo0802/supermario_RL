@@ -1,0 +1,2 @@
+﻿mode,preset,training_frames,training_seed,training_steps,max_episode_steps,episodes,mean_max_x,clears,clear_rate,run_name
+custom,B3,47934,42,12000,5000,10,313.5,0,0.0,B3_smoke

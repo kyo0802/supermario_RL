@@ -12,7 +12,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from DQN import DQN, ReplayMemory
+from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from reward import custom_reward
 from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS
@@ -109,9 +109,11 @@ def train(args):
     env = make_env()
     try:
         n_actions = env.action_space.n
-        dqn = DQN(CustomCNN(input_shape, n_actions), n_actions, device, lr=cfg["lr"],
-                  gamma=cfg["gamma"], epsilon=cfg["eps_start"], target_sync=cfg["target_sync"])
+        dqn = DQN(CustomCNN(input_shape, n_actions, dueling=cfg["dueling"]), n_actions, device, lr=cfg["lr"],
+                  gamma=cfg["gamma"], epsilon=cfg["eps_start"], target_sync=cfg["target_sync"],
+                  double=cfg["double"], loss=cfg["loss"], grad_clip=cfg["grad_clip"])
         memory = ReplayMemory(cfg["buffer"])
+        nstep = NStepBuffer(cfg["n_step"], cfg["gamma"]) if cfg["n_step"] > 1 else None
         stack = FrameStack(k)
         episode = 0
         new_episode = True
@@ -159,8 +161,13 @@ def train(args):
                 stuck = bool(cfg["stuck_limit"]) and since_progress >= cfg["stuck_limit"] and not terminated
                 truncated = truncated or stuck
                 train_reward = float(env_reward if args.reward == "base" else shaped)
-                memory.push(state, action, train_reward, next_state, terminated)
-                if args.trace and (step <= 3 or shaped != env_reward):
+                train_reward *= cfg["reward_scale"]
+                if nstep is None:
+                    memory.push(state, action, train_reward, next_state, terminated)
+                else:
+                    nstep.push(memory, state, action, train_reward, next_state, terminated,
+                               episode_end=bool(terminated or truncated))
+                if args.trace and (step <= 3 or shaped != env_reward) and len(memory):
                     stored = memory.memory[-1][2]
                     print(f"step={step} frames={frames} env={env_reward} custom={shaped} replay={stored}", flush=True)
                 if len(memory) >= max(cfg["batch"], cfg["learning_starts"]):

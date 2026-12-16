@@ -71,6 +71,16 @@ def config_test():
           abs(eps(1, b2) - 1.0) < 1e-12 and abs(eps(50_001, b2) - 0.525) < 1e-12 and abs(eps(200_000, b2) - 0.05) < 1e-12)
 
 
+def b3_config_test():
+    from config import PRESETS
+    b2, b3 = PRESETS["B2"], PRESETS["B3"]
+    changed = sorted(k for k in b3 if b3[k] != b2[k])
+    check("B3 只改演算法與學習相關設定", changed == sorted(
+        ["double", "dueling", "n_step", "loss", "reward_scale", "grad_clip", "lr", "target_sync"]))
+    check("B3 設定值", b3["double"] and b3["dueling"] and b3["n_step"] == 3 and b3["loss"] == "huber"
+          and b3["reward_scale"] == 0.1 and b3["grad_clip"] == 10.0 and b3["lr"] == 1e-4 and b3["target_sync"] == 1000)
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -105,6 +115,39 @@ def torch_test():
     check("DQN 可用堆疊狀態更新一次", dqn.update_count == 1)
     check("greedy_action 接受堆疊狀態", 0 <= greedy_action(dqn.q_net, s, torch.device("cpu")) < 7)
 
+    # ---- B3：n-step ----
+    from DQN import NStepBuffer
+    mem = ReplayMemory(100)
+    nb = NStepBuffer(3, 0.9)
+    for t in range(5):
+        nb.push(mem, f"s{t}", t, 1.0, f"s{t+1}", t == 4, episode_end=(t == 4))
+    first = mem.memory[0]
+    check("n-step：第一筆 = (s0, 0, 1+0.9+0.81, s3, 未終止, 0.9^3)",
+          first[0] == "s0" and abs(first[2] - 2.71) < 1e-9 and first[3] == "s3" and not first[4] and abs(first[5] - 0.729) < 1e-9)
+    check("n-step：回合結束時剩下的經驗全部送出，且都接到終止狀態",
+          len(mem) == 5 and [m[3] for m in list(mem.memory)[2:]] == ["s5"] * 3 and all(m[4] for m in list(mem.memory)[2:]))
+    check("n-step：最後一筆只累加 1 步", abs(mem.memory[-1][2] - 1.0) < 1e-9 and abs(mem.memory[-1][5] - 0.9) < 1e-9)
+
+    # ---- B3：Dueling 與 Double ----
+    net = CustomCNN((4, 84, 84), 7, dueling=True)
+    out = net(torch.zeros(2, 4, 84, 84, dtype=torch.uint8))
+    check("Dueling 輸出形狀 (2, 7)", tuple(out.shape) == (2, 7))
+    dqn = DQN(CustomCNN((4, 84, 84), 7, dueling=True), 7, torch.device("cpu"), lr=1e-4,
+              double=True, loss="huber", grad_clip=10.0, target_sync=1000)
+    fs = FrameStack(4)
+    s = fs.reset(np.zeros((240, 256, 3), np.uint8))
+    mem = ReplayMemory(100)
+    nb = NStepBuffer(3, 0.99)
+    for t in range(40):
+        n = fs.push(np.random.randint(0, 255, (240, 256, 3), np.uint8))
+        nb.push(mem, s, 1, 0.05, n, False, episode_end=False)
+        s = n
+    dqn.train_per_step(mem.sample(32))
+    check("B3（Double + Dueling + Huber + n-step + 梯度裁切）可以更新一次", dqn.update_count == 1)
+    mem2 = ReplayMemory(2)
+    mem2.push(None, 0, 1.25, None, False)
+    check("舊的 push 寫法仍可用（check_reward --replay）", mem2.memory[-1][2] == 1.25 and mem2.memory[-1][5] is None)
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -113,6 +156,7 @@ if __name__ == "__main__":
     a = p.parse_args()
     unit_tests()
     config_test()
+    b3_config_test()
     if a.env:
         env_test()
     if a.torch:

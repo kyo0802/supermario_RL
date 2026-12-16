@@ -36,7 +36,7 @@ def evaluate(args):
                 or tuple(snapshot["input_shape"]) != input_shape):
             raise ValueError("權重檔的環境、觀測或動作空間與評估環境不符")
         print(f"preset={snapshot.get('preset', 'A')} frame_skip={skip} frame_stack={k}")
-        network = CustomCNN(input_shape, n_actions).to(device)
+        network = CustomCNN(input_shape, n_actions, dueling=cfg.get("dueling", False)).to(device)
         network.load_state_dict(snapshot["state_dict"])
         network.eval()
         noop = SIMPLE_MOVEMENT.index(["NOOP"])

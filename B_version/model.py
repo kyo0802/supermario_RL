@@ -51,8 +51,10 @@ class Res_C2D_Block(nn.Module):
         return nn.LeakyReLU(inplace=False)(y)
 
 class CustomCNN(nn.Module):
-    def __init__(self, input_shape, num_actions):
+    def __init__(self, input_shape, num_actions, dueling=False):
         super(CustomCNN, self).__init__()
+        # B3：dueling=True 時把輸出拆成狀態價值 V(s) 與動作優勢 A(s,a)，Q = V + A - mean(A)。
+        self.dueling = dueling
 
         # input_shape 只描述單筆輸入 (C, H, W)。A 版的一張灰階影像有 1 個通道。
         channels, _, _ = input_shape
@@ -63,6 +65,8 @@ class CustomCNN(nn.Module):
 
         self.global_avg_pool = nn.AdaptiveAvgPool2d(1)                                # Adaptive Global Average Pooling (自適應全局平均池化)
         self.fc = nn.Linear(96, num_actions)                                          # Fully Connected Layer (全連接層)
+        if dueling:
+            self.fc_value = nn.Linear(96, 1)                                          # B3：狀態價值 V(s)
 
     def forward(self, x):
         # 回放記憶體以 uint8 儲存像素。只在這裡除以 255，避免前處理重複正規化。
@@ -75,4 +79,7 @@ class CustomCNN(nn.Module):
         # 每個通道取空間平均，保留每筆 96 個特徵。最後一層為每個可選動作輸出一個 Q 值。
         x = self.global_avg_pool(x)
         x = x.view(x.size(0), -1)
+        if self.dueling:
+            advantage = self.fc(x)
+            return self.fc_value(x) + advantage - advantage.mean(dim=1, keepdim=True)
         return self.fc(x)
