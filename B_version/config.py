@@ -81,7 +81,34 @@ B6 = dict(B5, jump_release=True)
 # 脫困要「助跑 + 長跳」一串動作，ε=0.05 幾乎湊不出來。eval 仍是 greedy，不變。
 B7 = dict(B5, stuck_explore_after=30, stuck_explore_eps=0.3)
 
-PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7}
+# B8：在 B6 之上只改「訓練開局」：每個訓練回合 reset 後先隨機不動 0～30 格（單格 NOOP），
+# 讓敵人的時間點每回合不同。NES 是決定性的（不同種子 reset 後 RAM 完全相同），B6 因此背了一條全速路線，
+# 敵人相位對上才通關。0～30 涵蓋 eval 的開局等待 0～9 格；這只打亂開局相位，不是用測試結果挑模型。eval 不變。
+B8 = dict(B6, train_noop_max=30)
+
+# B9：在 B6 之上只改「跑步溢價」：規則 2 的破紀錄前進不論 dx 都用 0.1/像素（原本 dx ≥ 3 時 0.4）。
+# 只在 B 版用設定覆寫，reward.py（A 版規則）不改；B1～B8 不受影響。
+B9 = dict(B6, sprint_rate=0.1)
+
+PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7, "B8": B8, "B9": B9}
+
+
+def make_reward_fn(cfg):
+    """訓練用的逐格自訂獎勵。沒有 sprint_rate 的設定直接用 reward.custom_reward（A 版規則）；
+    B9 只把規則 2 的跑步費率換成 sprint_rate，其餘規則與數值完全相同。"""
+    from reward import PROGRESS_CAP, SPRINT_DX, SPRINT_RATE, custom_reward
+    rate = cfg.get("sprint_rate")
+    if rate is None:
+        return custom_reward
+
+    def reward_fn(env_reward, prev_info, info):
+        value = custom_reward(env_reward, prev_info, info)
+        gain = int(info["x_pos"]) - int(prev_info["x_pos_max"])
+        if gain > 0 and int(info["x_pos"]) - int(prev_info["x_pos"]) >= SPRINT_DX:
+            value += (rate - SPRINT_RATE) * min(gain, PROGRESS_CAP)
+        return value
+
+    return reward_fn
 
 
 def epsilon_at(step, cfg):

@@ -185,6 +185,31 @@ def b6_b7_test():
     check("B5、B6 卡住時 ε 不變", all(abs(explore_epsilon(600_000, PRESETS[n], 99) - 0.05) < 1e-12 for n in ("B5", "B6")))
 
 
+def b8_b9_test():
+    from config import PRESETS, make_reward_fn
+    from reward import custom_reward
+    b6, b8, b9 = PRESETS["B6"], PRESETS["B8"], PRESETS["B9"]
+    check("B8 只比 B6 多 train_noop_max=30", sorted(k for k in b8 if b8.get(k) != b6.get(k)) == ["train_noop_max"]
+          and b8["train_noop_max"] == 30)
+    check("B9 只比 B6 多 sprint_rate=0.1", sorted(k for k in b9 if b9.get(k) != b6.get(k)) == ["sprint_rate"]
+          and b9["sprint_rate"] == 0.1)
+    check("B1～B7 沒有開 train_noop_max / sprint_rate",
+          not any(PRESETS[n].get("train_noop_max") or PRESETS[n].get("sprint_rate") is not None
+                  for n in ("B1", "B2", "B3", "B4", "B5", "B6", "B7")))
+    check("沒有 sprint_rate 的設定直接用 reward.custom_reward", make_reward_fn(b6) is custom_reward)
+    base = {"coins": 0, "flag_get": False, "is_dying": False, "is_dead": False, "powerup_level": 0, "y_pos": 79}
+    prev = dict(base, x_pos=300, x_pos_max=300)
+    sprint = dict(base, x_pos=303, x_pos_max=303)   # 單格 dx = 3（跑步）
+    walk = dict(base, x_pos=302, x_pos_max=302)     # 單格 dx = 2（走路）
+    f6, f9 = make_reward_fn(b6), make_reward_fn(b9)
+    check("dx=3：B6 每格 +1.2（0.4×3）、B9 +0.3（0.1×3）",
+          abs(f6(0.0, prev, sprint) - 1.2) < 1e-9 and abs(f9(0.0, prev, sprint) - 0.3) < 1e-9)
+    check("dx=2（走路）：B6 與 B9 相同 +0.2", abs(f6(0.0, prev, walk) - 0.2) < 1e-9 and abs(f9(0.0, prev, walk) - 0.2) < 1e-9)
+    dead = dict(base, x_pos=300, x_pos_max=300, is_dying=True)
+    check("其他規則（死亡、原始獎勵）B9 與 B6 相同",
+          f9(-25.0, prev, dead) == f6(-25.0, prev, dead) == custom_reward(-25.0, prev, dead))
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -318,6 +343,7 @@ if __name__ == "__main__":
     lr_schedule_test()
     b5_config_test()
     b6_b7_test()
+    b8_b9_test()
     if a.env:
         env_test()
     if a.torch:

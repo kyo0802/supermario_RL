@@ -15,8 +15,7 @@ import torch
 
 from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
-from reward import custom_reward
-from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, stuck_outcome
+from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, make_reward_fn, stuck_outcome
 from eval import run_episodes
 from utils import ENV_ID, FrameStack, jump_release_first, make_env, on_ground, skip_step
 
@@ -159,7 +158,9 @@ def train(args):
         clears = 0
         env_frames = 0
         print(f"[開始] 共 {args.steps:,} 步（約 {args.steps * skip:,} 格畫面），約每 2 秒顯示進度。按 Ctrl+C 可停止。", flush=True)
-        jump_release = cfg.get("jump_release", False)  # 只有 B6
+        jump_release = cfg.get("jump_release", False)  # B6 起
+        reward_fn = make_reward_fn(cfg)  # B9 只換跑步費率；其他版本就是 reward.custom_reward
+        train_noop_max = cfg.get("train_noop_max", 0)  # B8：訓練開局隨機不動 0～N 格
         lr_schedule = cfg.get("lr_decay_start") is not None  # 只有 B4 會改學習率；B1～B3 維持固定
         periodic_writer = None
         if eval_every:
@@ -180,9 +181,16 @@ def train(args):
             for step in range(1, args.steps + 1):
                 if new_episode:
                     obs, prev_info = env.reset(seed=args.seed + episode)
+                    # B8：先以單格 NOOP 等待隨機 0～train_noop_max 格（亂數取自以 --seed 設定的 random），
+                    # 這些格不存進 Replay Buffer、不計獎勵，只改變敵人相位。
+                    noops = random.randint(0, train_noop_max) if train_noop_max else 0
+                    for _ in range(noops):
+                        obs, _r, _te, _tr, prev_info = env.step(0)
+                    env_frames += noops
                     state = stack.reset(obs)
                     episode += 1
-                    ep_steps = ep_frames = 0
+                    ep_steps = 0
+                    ep_frames = noops
                     raw_return = shaped_return = 0.0
                     max_x = int(prev_info.get("x_pos", 0))
                     best_x = max(best_x, max_x)
@@ -200,7 +208,7 @@ def train(args):
                 action = dqn.take_action(state)
                 # 連按 skip 格畫面；原始獎勵與自訂獎勵都逐格計算後加總（reward.py 與 A 版相同）。
                 obs, env_reward, shaped, terminated, truncated, info, frames, step_max_x, step_clear = skip_step(
-                    env, action, skip, prev_info, reward_fn=custom_reward, render=args.render,
+                    env, action, skip, prev_info, reward_fn=reward_fn, render=args.render,
                     first_action=jump_release_first(prev_action, action, on_ground(env)) if jump_release else None)
                 prev_action = action
                 next_state = stack.push(obs)
