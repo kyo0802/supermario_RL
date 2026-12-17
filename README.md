@@ -9,7 +9,7 @@
 ## 結果摘要
 
 每一版都訓練 **1,000,000 個決策**。A 版 1 個決策 = 1 格畫面；B 版跳幀 4，約 4,000,000 格畫面。
-B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改動）；B4、B5 都是在 B3 之上各改一類設定的對照。
+B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改動）；B4、B5 都是在 B3 之上各改一類設定的對照；B6、B7 都是在 B5 之上各改一項。
 
 | 版本 | 改動（相對前一組） | 決策 / 畫面 | 訓練通關 | eval mean_max_x | eval 通關 | 權重 |
 |---|---|---|---|---|---|---|
@@ -19,9 +19,11 @@ B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改
 | B3 | + Double DQN、Dueling、n-step 3、Huber、獎勵 ÷10、lr 1e-4、目標同步 1000、梯度裁切 | 1,000,000 / 3,992,513 | 28 | 1708.8 | 0/10 | `B_version/runs/B3/model.pt` |
 | B4 | B3 + ε 遞減拉長到 50 萬步、後半段 LR 線性降到 1/4、每 5 萬步存檔 + 定期評估 | 1,000,000 / 3,993,161 | 1 | 1982.5 | 0/10 | `B_version/runs/B4/model.pt` |
 | B5 | B3 + 訓練中「卡住 100 步 = 死亡」（terminated、扣一次 −25） | 1,000,000 / 3,992,502 | 23 | **2268.5** | 0/10 | `B_version/runs/B5/model.pt` |
+| B6 | B5 + 地面上連續選跳時自動放開 A（動作介面，eval 同樣套用） | 1,000,000 / 3,993,310 | **416** | 2131.2 | **1/10** | `B_version/runs/B6/model.pt` |
+| B7 | B5 + 訓練中卡住超過 30 步時 ε 至少 0.3 | 1,000,000 / 3,992,776 | 122 | 2183.6 | 0/10 | `B_version/runs/B7/model.pt` |
 
-比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。
-訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/compare_A_B1_B5.png`（全部）、`B_version/runs/compare_A_B3_B4_B5.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`；B4 定期評估：`B_version/runs/B4/periodic_eval.png`。
+比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。目前最好的是 **B6**（唯一在 eval 通關的一版）。
+訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/compare_A_B1_B7.png`（全部）、`B_version/runs/compare_B5_B6_B7.png`、`B_version/runs/compare_A_B1_B5.png`、`B_version/runs/compare_A_B3_B4_B5.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`；B4 定期評估：`B_version/runs/B4/periodic_eval.png`。
 早期「畫面數對齊」（B 版 250,000 步 ≈ 100 萬格）的結果保留在 git tag `B1-done` / `B2-done` / `B3-done`，數據見 `experiments.md` 附錄。
 
 ## 資料夾結構
@@ -31,7 +33,7 @@ A_version/            A 版（凍結，不再修改）
   reward.py           10 條獎勵規則（金幣 + 9 條自訂）
   check_reward.py     規則的單元測試（33 個案例）
   runs/A/             權重、train.csv、eval_episodes.csv、eval_summary.csv、訓練曲線
-B_version/            B 版（同一份程式，用 --preset 切換 B1～B5）
+B_version/            B 版（同一份程式，用 --preset 切換 B1～B7）
   config.py           各組實驗的超參數設定
   utils.py            新增 skip_step（跳幀，獎勵逐格加總）與 FrameStack（畫面堆疊）
   DQN.py / run.py     ε 遞減、暖身、卡住截斷、Double / n-step、LR 排程、定期存檔與評估等
@@ -76,7 +78,7 @@ python test_b.py --env --torch
 python check_reward.py --replay --expect-coin 0.25
 python run.py --preset B1 --reward custom --steps 1000000 --seed 42 --out runs/B1 --no-render
 python eval.py --checkpoint runs/B1/model.pt
-# B2～B5 同上，把 B1 換成 B2 / B3 / B4 / B5（B4 會另外產生 runs/B4/ckpt/ 與 periodic_eval.csv）
+# B2～B7 同上，把 B1 換成 B2～B7（B6 的動作介面由 eval.py 依權重設定自動套用）（B4 會另外產生 runs/B4/ckpt/ 與 periodic_eval.csv）
 python plot_periodic.py runs/B4/periodic_eval.csv
 ```
 
