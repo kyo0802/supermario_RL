@@ -197,6 +197,12 @@ def b8_b9_test():
           not any(PRESETS[n].get("train_noop_max") or PRESETS[n].get("sprint_rate") is not None
                   for n in ("B1", "B2", "B3", "B4", "B5", "B6", "B7")))
     check("沒有 sprint_rate 的設定直接用 reward.custom_reward", make_reward_fn(b6) is custom_reward)
+    b10 = PRESETS["B10"]
+    check("B10 只比 B8 多 B7 的卡住探索（30 步、ε 0.3）",
+          sorted(k for k in b10 if b10.get(k) != b8.get(k)) == ["stuck_explore_after", "stuck_explore_eps"]
+          and b10["stuck_explore_after"] == PRESETS["B7"]["stuck_explore_after"] == 30
+          and b10["stuck_explore_eps"] == PRESETS["B7"]["stuck_explore_eps"] == 0.3
+          and b10["jump_release"] and b10["train_noop_max"] == 30 and b10.get("sprint_rate") is None)
     base = {"coins": 0, "flag_get": False, "is_dying": False, "is_dead": False, "powerup_level": 0, "y_pos": 79}
     prev = dict(base, x_pos=300, x_pos_max=300)
     sprint = dict(base, x_pos=303, x_pos_max=303)   # 單格 dx = 3（跑步）

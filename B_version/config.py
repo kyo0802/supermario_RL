@@ -90,7 +90,12 @@ B8 = dict(B6, train_noop_max=30)
 # 只在 B 版用設定覆寫，reward.py（A 版規則）不改；B1～B8 不受影響。
 B9 = dict(B6, sprint_rate=0.1)
 
-PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7, "B8": B8, "B9": B9}
+# B10：在 B8 之上只加 B7 的「卡住時提高探索」（只在訓練）：卡住超過 30 步時 ε 至少 0.3。
+# 目的：B8 在 eval 有 11/30 回合站在階梯前一直按 right+B 不跳（greedy 定點循環），讓它在階梯前多試跳。
+B10 = dict(B8, stuck_explore_after=30, stuck_explore_eps=0.3)
+
+PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7, "B8": B8, "B9": B9,
+           "B10": B10}
 
 
 def make_reward_fn(cfg):
