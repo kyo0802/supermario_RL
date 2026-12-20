@@ -1,0 +1,2 @@
+﻿mode,preset,training_frames,training_seed,training_steps,max_episode_steps,episodes,mean_max_x,clears,clear_rate,run_name
+custom,B13,4081574,42,1000000,5000,10,2041.4,0,0.0,B13_online
