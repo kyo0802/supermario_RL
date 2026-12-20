@@ -72,6 +72,27 @@ class NStepBuffer:
                 self._emit(memory)
 
 
+class EMA:
+    """B13：主網路權重的指數滑動平均。只在旁邊多存一份權重，不影響主網路、目標網路與訓練。
+    浮點參數與 BatchNorm 統計量：ema ← decay·ema + (1−decay)·online；整數 buffer（num_batches_tracked）直接複製。"""
+
+    def __init__(self, network, decay):
+        self.decay = decay
+        self.net = deepcopy(network).eval()
+        for p in self.net.parameters():
+            p.requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, network):
+        online = network.state_dict()
+        for name, value in self.net.state_dict().items():
+            src = online[name]
+            if value.dtype.is_floating_point:
+                value.mul_(self.decay).add_(src, alpha=1.0 - self.decay)
+            else:
+                value.copy_(src)
+
+
 class DQN:
     def __init__(self, network, n_actions, device, lr=1e-5, gamma=0.99, epsilon=0.3, target_sync=50,
                  double=False, loss="mse", grad_clip=None):

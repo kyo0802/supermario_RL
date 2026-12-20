@@ -152,13 +152,69 @@ class LateStarts:
 
     def start(self, env, seed):
         import random
-        obs, info = env.reset(seed=seed)  # 重設 TimeLimit 計數與 done 旗標
         snaps = [s for t in self.thresholds for s in self.pool[t]]
         state, _x = random.choice(snaps)
-        base = env.unwrapped
-        base.load_state(state)
-        base._did_reset()  # 讓最遠位置、分數、時間等追蹤值從還原後的 RAM 重新起算
-        return base.screen.copy(), base._get_info()
+        return restore_start(env, seed, state)
+
+
+def restore_start(env, seed, state):
+    """B11、B14 共用：reset（重設 TimeLimit 計數與 done 旗標）後把模擬器還原到 state，
+    再讓環境的最遠位置、分數、時間等追蹤值從還原後的 RAM 重新起算。不碰 reset() 用的備份槽。"""
+    env.reset(seed=seed)
+    base = env.unwrapped
+    base.load_state(state)
+    base._did_reset()
+    return base.screen.copy(), base._get_info()
+
+
+class RestartPool:
+    """B14：失敗點重來池（只在訓練）。
+
+    observe()：每個決策後呼叫；每 every 個決策、Mario 站在地面且沒在死亡動畫時存一份狀態（只留最近幾份）。
+    episode_end(died)：回合以死亡或 stuck_death 結束時，把「結束前約 back 個決策」的存檔放進池子
+    （取決策編號 ≤ 結束 − back 的最近一份；回合太短沒有這樣的存檔就不放）。池子最多 cap 份，滿了用 random 隨機替換。
+    start()：從池中隨機一份開始。
+    """
+
+    def __init__(self, cap, back, every=5):
+        from collections import deque
+        self.cap, self.back, self.every = cap, back, every
+        self.recent = deque(maxlen=back // every + 3)
+        self.pool = []
+        self.t = 0
+
+    def __len__(self):
+        return len(self.pool)
+
+    def new_episode(self):
+        self.recent.clear()
+        self.t = 0
+
+    def observe(self, env, info):
+        self.t += 1
+        if self.t % self.every or info.get("is_dying") or info.get("is_dead") or info.get("flag_get"):
+            return
+        if on_ground(env):
+            self.recent.append((self.t, env.unwrapped.dump_state(), int(info["x_pos"])))
+
+    def episode_end(self, died):
+        import random
+        if not died:
+            return None
+        older = [s for s in self.recent if s[0] <= self.t - self.back]
+        if not older:
+            return None
+        snap = older[-1][1:]
+        if len(self.pool) < self.cap:
+            self.pool.append(snap)
+        else:
+            self.pool[random.randrange(self.cap)] = snap
+        return snap[1]
+
+    def start(self, env, seed):
+        import random
+        state, _x = random.choice(self.pool)
+        return restore_start(env, seed, state)
 
 
 def on_ground(env):

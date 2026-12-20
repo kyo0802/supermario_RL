@@ -12,8 +12,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# fixed order, one distinct color per run (no cycling, up to 13 runs)
-SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e", "#8d6e63", "#2d3436", "#d63031", "#74b9ff", "#0a3d62", "#b33771", "#38ada9"]
+# fixed order, one distinct color per run (no cycling, up to 16 runs)
+SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e", "#8d6e63", "#2d3436", "#d63031", "#74b9ff", "#0a3d62", "#b33771", "#38ada9", "#f8a5c2", "#78e08f", "#e58e26"]
 
 
 def lighten(hex_color, amount=0.5):
@@ -34,7 +34,10 @@ def load(path, x="steps"):
         rows = list(csv.DictReader(f))
     # B11 有部分回合從後段存檔開始（start_x 欄），那些回合的最遠距離不能和從頭開始的比，只畫從頭開始的回合。
     name = rows[0]["run_name"] if rows else Path(path).parent.name
-    if rows and "start_x" in rows[0]:
+    if rows and "start_type" in rows[0]:  # B14、B15：只畫從頭開始（scratch）的回合
+        rows = [r for r in rows if r["start_type"] == "scratch"]
+        name += " (scratch starts)"
+    elif rows and "start_x" in rows[0]:
         first_x = min(int(r["start_x"]) for r in rows)
         rows = [r for r in rows if int(r["start_x"]) == first_x]
         name += " (normal starts)"

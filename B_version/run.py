@@ -13,11 +13,11 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from DQN import DQN, NStepBuffer, ReplayMemory
+from DQN import EMA, DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, make_reward_fn, stuck_outcome
 from eval import run_episodes
-from utils import ENV_ID, FrameStack, LateStarts, jump_release_first, make_env, on_ground, skip_step
+from utils import ENV_ID, FrameStack, LateStarts, RestartPool, jump_release_first, make_env, on_ground, skip_step
 
 
 # 直接按 VS Code 右上角「執行 Python 檔案」時，使用這組設定。
@@ -78,23 +78,31 @@ PERIODIC_FIELDS = ("step", "env_frames", "mode", "mean_max_x", "clears",
                    *[f"ep{i}_max_x" for i in range(1, 11)])
 
 
-def make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg):
-    """權重檔內容。最終 model.pt 與 B4 的定期 checkpoint 同格式，eval.py 都能直接讀。"""
-    return {"run_name": run_name, "state_dict": deepcopy(dqn.q_net.state_dict()), "input_shape": input_shape,
+def make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg, net=None, weights="online"):
+    """權重檔內容。最終 model.pt 與 B4 的定期 checkpoint 同格式，eval.py 都能直接讀。
+    B13：net 傳入 EMA 網路時存 EMA 權重（weights="ema"）。"""
+    net = dqn.q_net if net is None else net
+    return {"run_name": run_name, "state_dict": deepcopy(net.state_dict()), "input_shape": input_shape,
+            "weights": weights,
             "n_actions": int(n_actions), "env_id": ENV_ID,
             "mode": args.reward, "seed": args.seed, "steps": step,
             "env_frames": env_frames, "updates": dqn.update_count,
             "preset": args.preset, "config": dict(cfg)}
 
 
-def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, writer, jump_release=False):
+def periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name, writer, jump_release=False, ema=None):
     """B4：在獨立的評估環境上跑 greedy 與 ε=0.05 各 10 回合（開局同 eval.py）。
+    B13（有 EMA）：改成主網路 greedy 與 EMA greedy 各 10 回合（省略 ε=0.05）。只供觀察，不用來挑模型。
 
-    用主網路的副本推論，隨機數用獨立的 random.Random，不碰訓練環境、全域亂數與 Replay Buffer。
+    用網路的副本推論，隨機數用獨立的 random.Random，不碰訓練環境、全域亂數與 Replay Buffer。
     """
-    net = deepcopy(dqn.q_net).eval()
+    online = deepcopy(dqn.q_net).eval()
+    if ema is None:
+        plans = (("greedy", online, 0.0), ("eps0.05", online, 0.05))
+    else:
+        plans = (("greedy", online, 0.0), ("ema_greedy", deepcopy(ema.net).eval(), 0.0))
     results = []
-    for mode, eps in (("greedy", 0.0), ("eps0.05", 0.05)):
+    for mode, net, eps in plans:
         rows = run_episodes(eval_env, net, device, skip, k, epsilon=eps,
                             rng=random.Random(step), run_name=run_name, jump_release=jump_release)
         xs = [r["max_x"] for r in rows]
@@ -163,6 +171,11 @@ def train(args):
         train_noop_max = cfg.get("train_noop_max", 0)  # B8：訓練開局隨機不動 0～N 格
         late = LateStarts(cfg["late_start_x"], cfg["late_start_keep"]) if cfg.get("late_start_x") else None  # B11
         late_episodes = late_clears = 0
+        pool = (RestartPool(cfg["restart_pool_cap"], cfg["restart_back_decisions"])
+                if cfg.get("restart_pool_p") else None)  # B14：失敗點重來
+        pool_episodes = pool_clears = 0
+        ema = None  # B13：第一次梯度更新時建立
+        ema_decay = cfg.get("ema_decay")
         lr_schedule = cfg.get("lr_decay_start") is not None  # 只有 B4 會改學習率；B1～B3 維持固定
         periodic_writer = None
         if eval_every:
@@ -177,6 +190,8 @@ def train(args):
                   "total_raw_return", "total_custom_return", "best_x", "clears")
         if late is not None:
             fields += ("start_x",)  # B11：本回合起點（從存檔開始時為存檔的 x）
+        if pool is not None:
+            fields += ("start_x", "start_type")  # B14：起點與類型（scratch = 從頭、pool = 從失敗點存檔）
 
         with log.open("x", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
@@ -188,7 +203,16 @@ def train(args):
                     late_start = late is not None and len(late) > 0 and random.random() < cfg["late_start_prob"]
                     if late is not None:
                         late.new_episode()
-                    if late_start:
+                    # B14：池中已有失敗點存檔時，以 restart_pool_p 機率從其中隨機一份開始。
+                    pool_start = (not late_start and pool is not None and len(pool) > 0
+                                  and random.random() < cfg["restart_pool_p"])
+                    if pool is not None:
+                        pool.new_episode()
+                    if pool_start:
+                        obs, prev_info = pool.start(env, seed=args.seed + episode)
+                        noops = 0
+                        pool_episodes += 1
+                    elif late_start:
                         obs, prev_info = late.start(env, seed=args.seed + episode)
                         noops = 0
                         late_episodes += 1
@@ -228,6 +252,8 @@ def train(args):
                 next_state = stack.push(obs)
                 # 卡住截斷（只在訓練）：連續 stuck_limit 步沒有刷新本回合最遠位置就結束回合。
                 # B2～B4 設為 truncated，TD 目標仍會 bootstrap；B5 改成 terminated 並扣一次死亡分數（見 config.B5）。
+                if pool is not None:
+                    pool.observe(env, info)
                 if late is not None:
                     saved = late.observe(env, max_x, step_max_x, info)
                     if saved:
@@ -250,6 +276,11 @@ def train(args):
                     print(f"step={step} frames={frames} env={env_reward} custom={shaped} replay={stored}", flush=True)
                 if len(memory) >= max(cfg["batch"], cfg["learning_starts"]):
                     dqn.train_per_step(memory.sample(cfg["batch"]))
+                    if ema_decay:
+                        if ema is None:
+                            ema = EMA(dqn.q_net, ema_decay)
+                        else:
+                            ema.update(dqn.q_net)
                 ep_steps += 1
                 ep_frames += frames
                 env_frames += frames
@@ -264,6 +295,7 @@ def train(args):
                     clears += 1
                     cleared = True
                     late_clears += int(late is not None and late_start)
+                    pool_clears += int(pool is not None and pool_start)
                 state, prev_info = next_state, info
                 new_episode = bool(terminated or truncated)
                 now = perf_counter()
@@ -283,7 +315,14 @@ def train(args):
                     row = (step, env_frames, episode, ep_steps, ep_frames, raw_return,
                            shaped_return, max_x, int(cleared), reason, run_name, args.reward,
                            args.preset, total_raw_return, total_custom_return, best_x, clears)
-                    writer.writerow(row + ((start_x,) if late is not None else ()))
+                    extra = ()
+                    if late is not None:
+                        extra = (start_x,)
+                    if pool is not None:
+                        extra = (start_x, "pool" if pool_start else "scratch")
+                        died = (terminated and not cleared) or stuck == "stuck_death"
+                        pool.episode_end(died if new_episode else False)
+                    writer.writerow(row + extra)
                     file.flush()
                     print(
                         f"[回合紀錄] 回合 {episode} | {ep_steps:,} 步 / {ep_frames:,} 格"
@@ -294,16 +333,32 @@ def train(args):
                     )
                 if eval_every and step % eval_every == 0:
                     ckpt = folder / "ckpt" / f"step_{step:07d}.pt"
-                    torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg), ckpt)
+                    if ema is not None:
+                        torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg,
+                                                 net=ema.net, weights="ema"), ckpt)
+                        torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg),
+                                   ckpt.with_name(ckpt.stem + "_online.pt"))
+                    else:
+                        torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, step, env_frames, cfg), ckpt)
                     summary = periodic_eval(eval_env, dqn, device, skip, k, step, env_frames, run_name,
-                                            periodic_writer, jump_release=jump_release)
+                                            periodic_writer, jump_release=jump_release, ema=ema)
                     periodic_file.flush()
                     print(f"[定期評估] 第 {step:,} 步 | lr={dqn.optimizer.param_groups[0]['lr']:.2e}"
                           f" | {summary} | checkpoint={ckpt}", flush=True)
         if late is not None:
             print(f"[後段開局] 共 {late_episodes:,} 回合從存檔開始，其中通關 {late_clears:,} 次", flush=True)
+        if pool is not None:
+            print(f"[失敗點重來] 共 {pool_episodes:,} 回合從池中存檔開始，其中通關 {pool_clears:,} 次；"
+                  f"池中 {len(pool)} 份", flush=True)
         print("[儲存] 訓練步數已完成，正在儲存模型。", flush=True)
-        snapshot = make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg)
+        if ema is not None:
+            # B13：事先定好 model.pt = EMA 權重（正式），model_online.pt = 主網路權重（輔助對照）。
+            torch.save(make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg),
+                       folder / "model_online.pt")
+            snapshot = make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg,
+                                     net=ema.net, weights="ema")
+        else:
+            snapshot = make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg)
         partial = checkpoint.with_suffix(".tmp")
         torch.save(snapshot, partial)
         partial.replace(checkpoint)

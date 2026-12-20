@@ -104,8 +104,24 @@ B11 = dict(B10, late_start_x=(2200, 2600), late_start_prob=0.3, late_start_keep=
 # 50 萬步後 LR 線性降到 1/4、每 5 萬步存 checkpoint 並定期評估。正式成績仍用第 100 萬步的 model.pt。
 B12 = dict(B10, **{key: value for key, value in B4.items() if B3.get(key) != value})
 
+# B13：在 B12 之上只加「權重滑動平均（EMA）」：每次梯度更新後，EMA ← 0.99998·EMA + 0.00002·主網路
+# （有效視窗約 5 萬次更新），從第一次更新（learning_starts）開始。訓練過程（主網路、目標網路、探索）與 B12 完全相同，
+# EMA 只是旁邊多存的一份權重。事先定好：model.pt = EMA 權重（正式成績），model_online.pt = 主網路權重（輔助對照）。
+# 目的：B12 的策略在每 5 萬步之間 greedy 成績 0～7/10 跳動，最後停在哪一步影響很大；EMA 把最後幾萬步平均起來。
+B13 = dict(B12, ema_decay=0.99998)
+
+# B14：在 B10 之上只加「失敗點重來」（只在訓練）：回合中每 5 個決策、Mario 站在地面且沒在死亡動畫時存一份
+# 模擬器狀態（只留最近的幾份）。回合以死亡或 stuck_death 結束時，把結束前約 45 個決策（約 3 秒）的存檔放進
+# 重來池（最多 50 份，滿了隨機替換）。之後每個訓練回合有 20% 機率從池中隨機一份開始，其餘照常從頭開始（含 0～30 格等待）。
+# 和 B11 不同：起點不是固定的後段位置，而是「實際失敗的地方」，中段失敗也會被練到。eval 完全不變。
+B14 = dict(B10, restart_pool_p=0.2, restart_pool_cap=50, restart_back_decisions=45)
+
+# B15：B13（EMA）與 B14（失敗點重來）的組合 = B12 設定 + EMA + 失敗點重來。
+# 注意：B14 的基底是 B10，B13、B15 的基底是 B12（B12 = B10 + B4 長跑設定）。
+B15 = dict(B13, restart_pool_p=0.2, restart_pool_cap=50, restart_back_decisions=45)
+
 PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7, "B8": B8, "B9": B9,
-           "B10": B10, "B11": B11, "B12": B12}
+           "B10": B10, "B11": B11, "B12": B12, "B13": B13, "B14": B14, "B15": B15}
 
 
 def make_reward_fn(cfg):

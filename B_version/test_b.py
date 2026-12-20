@@ -230,6 +230,20 @@ def b11_b12_test():
     check("B1～B10 沒有開後段開局", not any(PRESETS[n].get("late_start_x") for n in PRESETS if n not in ("B11",)))
 
 
+def b13_b15_test():
+    from config import PRESETS
+    b10, b12, b13, b14, b15 = (PRESETS[n] for n in ("B10", "B12", "B13", "B14", "B15"))
+    diff = lambda a, b: sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+    restart = ["restart_back_decisions", "restart_pool_cap", "restart_pool_p"]
+    check("B13 只比 B12 多 ema_decay=0.99998", diff(b13, b12) == ["ema_decay"] and b13["ema_decay"] == 0.99998)
+    check("B14 只比 B10 多失敗點重來三個設定（0.2、50、45）", diff(b14, b10) == restart
+          and (b14["restart_pool_p"], b14["restart_pool_cap"], b14["restart_back_decisions"]) == (0.2, 50, 45))
+    check("B15 = B13 + B14 的三個設定", diff(b15, b13) == restart and all(b15[k] == b14[k] for k in restart))
+    check("B1～B12 沒有開 EMA / 失敗點重來",
+          not any(PRESETS[n].get("ema_decay") or PRESETS[n].get("restart_pool_p")
+                  for n in PRESETS if n not in ("B13", "B14", "B15")))
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -269,6 +283,47 @@ def env_test():
     landed = rel.index(79) if 79 in rel else len(rel)
     check("真環境：B6 落地後一直選 right+A 會再跳；一直按住則停在地面",
           any(y > 79 for y in rel[landed + 1:]) and all(y == 79 for y in hold[hold.index(79):]))
+
+
+def restart_pool_env_test():
+    """B14：失敗點重來池，用真實環境檢查。"""
+    from utils import RestartPool, make_env, skip_step
+    env = make_env()
+    try:
+        obs0, info0 = env.reset(seed=0)
+        start_x0, start_screen = int(info0["x_pos"]), obs0.copy()
+        pool = RestartPool(cap=2, back=10, every=5)
+        pool.new_episode()
+        info, xs = info0, []
+        for _ in range(25):  # 往右走 25 個決策（第一隻栗寶寶之前）
+            obs, r, _, term, trunc, info, n, mx, cl = skip_step(env, 1, 4, info)
+            pool.observe(env, info)
+            xs.append(int(info["x_pos"]))
+        check("每 5 個決策、站在地面時存一份", [t for t, _, _ in pool.recent] == [5, 10, 15, 20, 25])
+        check("回合不是死亡結束時不放進池子", pool.episode_end(False) is None and len(pool) == 0)
+        x = pool.episode_end(True)
+        check("死亡結束：放入結束前 ≥10 個決策的最近一份（第 15 個決策時的位置）", len(pool) == 1 and x == xs[14])
+        obs, info = pool.start(env, seed=1)
+        check("從池中存檔開始：x 與最遠位置 = 存檔處", int(info["x_pos"]) == x == int(info["x_pos_max"]))
+        obs, r, _, term, trunc, info2, n, mx, cl = skip_step(env, 1, 4, info)
+        check("從池中存檔開始後可以正常往前、獎勵正常", not term and int(info2["x_pos"]) > x and 0 < r < 30)
+        obs1, info1 = env.reset(seed=0)
+        check("還原過池中存檔後，env.reset() 仍回到 1-1 開頭", int(info1["x_pos"]) == start_x0
+              and np.array_equal(obs1, start_screen))
+        short = RestartPool(cap=2, back=45, every=5)
+        short.new_episode()
+        for _ in range(20):
+            short.t += 1
+        check("回合太短（不到 back 個決策）時不放進池子", short.episode_end(True) is None)
+        import random as _random
+        full = RestartPool(cap=2, back=0, every=1)
+        full.pool = [("a", 1), ("b", 2)]
+        full.recent.append((0, "c", 3))
+        _random.seed(0)
+        full.episode_end(True)
+        check("池子滿了隨機替換一份，大小不變", len(full) == 2 and ("c", 3) in full.pool)
+    finally:
+        env.close()
 
 
 def late_start_env_test():
@@ -352,6 +407,53 @@ def torch_test():
     mem2.push(None, 0, 1.25, None, False)
     check("舊的 push 寫法仍可用（check_reward --replay）", mem2.memory[-1][2] == 1.25 and mem2.memory[-1][5] is None)
 
+
+    # ---- B13：EMA ----
+    from DQN import EMA
+    torch.manual_seed(0)
+    net = CustomCNN((4, 84, 84), 7, dueling=True)
+    ema = EMA(net, 0.75)
+    before = {k: v.clone() for k, v in ema.net.state_dict().items()}
+    with torch.no_grad():
+        for p in net.parameters():
+            p.add_(1.0)
+    net.train()
+    net(torch.zeros(2, 4, 84, 84, dtype=torch.uint8))  # 更新 BatchNorm 統計量與 num_batches_tracked
+    online = {k: v.clone() for k, v in net.state_dict().items()}
+    ema.update(net)
+    after = ema.net.state_dict()
+    ok = all(torch.allclose(after[k], 0.75 * before[k] + 0.25 * online[k]) for k in after if after[k].dtype.is_floating_point)
+    ok_int = all(torch.equal(after[k], online[k]) for k in after if not after[k].dtype.is_floating_point)
+    check("EMA：浮點參數與 BN 統計量 = 0.75·舊 + 0.25·主網路；整數 buffer 直接複製", ok and ok_int)
+    check("EMA 更新不改主網路權重", all(torch.equal(net.state_dict()[k], online[k]) for k in online))
+    check("EMA 網路不需要梯度", not any(p.requires_grad for p in ema.net.parameters()))
+
+    def train_twice(use_ema):
+        torch.manual_seed(1)
+        np.random.seed(1)
+        import random as _random
+        _random.seed(1)
+        d = DQN(CustomCNN((4, 84, 84), 7, dueling=True), 7, torch.device("cpu"), lr=1e-4,
+                double=True, loss="huber", grad_clip=10.0, target_sync=2)
+        fs = FrameStack(4)
+        s0 = fs.reset(np.zeros((240, 256, 3), np.uint8))
+        m = ReplayMemory(100)
+        rng = np.random.RandomState(3)
+        for _ in range(40):
+            n = fs.push(rng.randint(0, 255, (240, 256, 3)).astype(np.uint8))
+            m.push(s0, 1, 0.5, n, False)
+            s0 = n
+        e = None
+        for _ in range(5):
+            d.train_per_step(m.sample(8))
+            if use_ema:
+                e = EMA(d.q_net, 0.99) if e is None else e.update(d.q_net) or e
+        return d
+    a1, a2 = train_twice(False), train_twice(True)
+    check("有沒有 EMA，主網路與目標網路的訓練結果完全相同",
+          all(torch.equal(a1.q_net.state_dict()[k], a2.q_net.state_dict()[k]) for k in a1.q_net.state_dict())
+          and all(torch.equal(a1.tgt_q_net.state_dict()[k], a2.tgt_q_net.state_dict()[k]) for k in a1.tgt_q_net.state_dict()))
+
     # ---- B6：eval.run_episodes 依權重設定套用放開 A ----
     from eval import run_episodes
 
@@ -397,9 +499,11 @@ if __name__ == "__main__":
     b6_b7_test()
     b8_b9_test()
     b11_b12_test()
+    b13_b15_test()
     if a.env:
         env_test()
         late_start_env_test()
+        restart_pool_env_test()
     if a.torch:
         torch_test()
     print("全部通過")
