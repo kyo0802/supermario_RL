@@ -12,8 +12,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# fixed order, one distinct color per run (no cycling, up to 11 runs)
-SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e", "#8d6e63", "#2d3436", "#d63031", "#74b9ff", "#0a3d62"]
+# fixed order, one distinct color per run (no cycling, up to 13 runs)
+SERIES = ["#257de0", "#f47230", "#00b894", "#e84393", "#6c5ce7", "#fdcb6e", "#8d6e63", "#2d3436", "#d63031", "#74b9ff", "#0a3d62", "#b33771", "#38ada9"]
 
 
 def lighten(hex_color, amount=0.5):
@@ -32,13 +32,18 @@ LANDMARKS = [(434, "pipe 1"), (594, "pipe 2"), (722, "pipe 3"), (898, "pipe 4"),
 def load(path, x="steps"):
     with open(path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
+    # B11 有部分回合從後段存檔開始（start_x 欄），那些回合的最遠距離不能和從頭開始的比，只畫從頭開始的回合。
+    name = rows[0]["run_name"] if rows else Path(path).parent.name
+    if rows and "start_x" in rows[0]:
+        first_x = min(int(r["start_x"]) for r in rows)
+        rows = [r for r in rows if int(r["start_x"]) == first_x]
+        name += " (normal starts)"
     # 橫軸預設用決策步數（env_step，A、B 都是 100 萬步）；--x frames 改用畫面格數
     # （B 版有 env_frames；A 版一步 = 一格畫面）。
     key = "env_step" if x == "steps" else "env_frames"
     step = [int(r.get(key) or r["env_step"]) / 1000 for r in rows]
     max_x = [int(r["max_x"]) for r in rows]
     ret = [float(r["custom_return"]) for r in rows]
-    name = rows[0]["run_name"] if rows else Path(path).parent.name
     return name, step, max_x, ret
 
 
