@@ -109,6 +109,58 @@ RELEASE_A = {i: _without_a(b) for i, b in enumerate(SIMPLE_MOVEMENT) if "A" in b
 PLAYER_FLOAT_STATE = 0x001D  # NES RAM：Mario 的空中狀態，0 = 站在地面，1 = 跳躍中，2 = 下落
 
 
+class LateStarts:
+    """B11：訓練用的後段起點。用 nes-py 的 dump_state / load_state 自己保存與還原整台模擬器狀態，
+    不碰 reset() 用來回到關卡開頭的備份槽，所以 env.reset() 仍會回到 1-1 開頭。
+
+    observe()：每個決策後呼叫。本回合最遠位置第一次越過某個門檻後，在 Mario 第一次站在地面上、
+    且沒有在死亡動畫時存檔（每個門檻最多 keep 份，滿了用 random 隨機替換一份）。
+    start()：reset 後把模擬器還原到隨機一份存檔，並讓環境的獎勵計算（最遠位置、分數、時間等）從存檔處重新起算。
+    """
+
+    def __init__(self, thresholds, keep):
+        self.thresholds = tuple(thresholds)
+        self.keep = keep
+        self.pool = {t: [] for t in self.thresholds}
+        self.pending = set()
+
+    def __len__(self):
+        return sum(len(v) for v in self.pool.values())
+
+    def new_episode(self):
+        self.pending = set()
+
+    def observe(self, env, max_x_before, max_x_after, info):
+        import random
+        for t in self.thresholds:
+            if max_x_before < t <= max_x_after:
+                self.pending.add(t)
+        if not self.pending or info.get("is_dying") or info.get("is_dead") or info.get("flag_get"):
+            return None
+        if not on_ground(env):
+            return None
+        saved = []
+        for t in sorted(self.pending):
+            snap = (env.unwrapped.dump_state(), int(info["x_pos"]))
+            if len(self.pool[t]) < self.keep:
+                self.pool[t].append(snap)
+            else:
+                self.pool[t][random.randrange(self.keep)] = snap
+            saved.append(t)
+        self.pending = set()
+        return saved
+
+    def start(self, env, seed):
+        import random
+        obs, info = env.reset(seed=seed)  # 重設 TimeLimit 計數與 done 旗標
+        snaps = [s for t in self.thresholds for s in self.pool[t]]
+        state, _x = random.choice(snaps)
+        base = env.unwrapped
+        base.load_state(state)
+        base._did_reset()  # 讓最遠位置、分數、時間等追蹤值從還原後的 RAM 重新起算
+        return base.screen.copy(), base._get_info()
+
+
 def on_ground(env):
     """決策當下 Mario 是否站在地面上（讀 NES RAM 0x1D）。"""
     return int(env.unwrapped.ram[PLAYER_FLOAT_STATE]) == 0

@@ -216,6 +216,20 @@ def b8_b9_test():
           f9(-25.0, prev, dead) == f6(-25.0, prev, dead) == custom_reward(-25.0, prev, dead))
 
 
+def b11_b12_test():
+    from config import PRESETS
+    b3, b4, b10, b11, b12 = (PRESETS[n] for n in ("B3", "B4", "B10", "B11", "B12"))
+    check("B11 只比 B10 多後段開局三個設定",
+          sorted(k for k in b11 if b11.get(k) != b10.get(k)) == ["late_start_keep", "late_start_prob", "late_start_x"]
+          and b11["late_start_x"] == (2200, 2600) and b11["late_start_prob"] == 0.3 and b11["late_start_keep"] == 10)
+    b4_diff = {k: b4[k] for k in b4 if b3.get(k) != b4[k]}
+    check("B12 相對 B10 的改動 = B4 相對 B3 的改動（ε 50 萬步、LR 衰減到 1/4、每 5 萬步評估）",
+          {k: b12[k] for k in b12 if b10.get(k) != b12[k]} == b4_diff
+          and b4_diff == {"eps_decay_steps": 500_000, "lr_decay_start": 500_000, "lr_end": 2.5e-5, "eval_every": 50_000}
+          and b12["lr_end"] == b12["lr"] / 4)
+    check("B1～B10 沒有開後段開局", not any(PRESETS[n].get("late_start_x") for n in PRESETS if n not in ("B11",)))
+
+
 def env_test():
     from reward import custom_reward
     from utils import make_env
@@ -255,6 +269,38 @@ def env_test():
     landed = rel.index(79) if 79 in rel else len(rel)
     check("真環境：B6 落地後一直選 right+A 會再跳；一直按住則停在地面",
           any(y > 79 for y in rel[landed + 1:]) and all(y == 79 for y in hold[hold.index(79):]))
+
+
+def late_start_env_test():
+    """B11：用真實環境檢查存檔／還原。門檻改成 x=100（第一隻栗寶寶之前），按住右走過去。"""
+    import random as _random
+    from utils import LateStarts, make_env, on_ground, skip_step
+    env = make_env()
+    try:
+        obs0, info0 = env.reset(seed=0)
+        start_x0, start_screen = int(info0["x_pos"]), obs0.copy()
+        late = LateStarts((100,), keep=2)
+        info, max_x, saved = info0, start_x0, None
+        for _ in range(200):
+            obs, r, _, term, trunc, info, n, step_max_x, cl = skip_step(env, 1, 4, info)
+            saved = late.observe(env, max_x, step_max_x, info) or saved
+            max_x = max(max_x, step_max_x)
+            if saved or term or trunc:
+                break
+        check("跑過門檻後，第一次站在地面時存檔", saved == [100] and len(late) == 1 and on_ground(env))
+        snap_x = late.pool[100][0][1]
+        _random.seed(0)
+        obs, info = late.start(env, seed=1)
+        check("從存檔開始：x = 存檔處的 x，最遠位置也從那裡起算",
+              int(info["x_pos"]) == snap_x >= 100 and int(info["x_pos_max"]) == snap_x)
+        obs, r, _, term, trunc, info2, n, mx, cl = skip_step(env, 1, 4, info)
+        check("從存檔開始後可以正常往前，原始獎勵沒有因為「瞬間移動」暴增",
+              not term and int(info2["x_pos"]) > snap_x and 0 < r < 30)
+        obs1, info1 = env.reset(seed=0)
+        check("還原過存檔之後，env.reset() 仍回到 1-1 開頭（同樣的 x 與畫面）",
+              int(info1["x_pos"]) == start_x0 and np.array_equal(obs1, start_screen))
+    finally:
+        env.close()
 
 
 def torch_test():
@@ -350,8 +396,10 @@ if __name__ == "__main__":
     b5_config_test()
     b6_b7_test()
     b8_b9_test()
+    b11_b12_test()
     if a.env:
         env_test()
+        late_start_env_test()
     if a.torch:
         torch_test()
     print("全部通過")

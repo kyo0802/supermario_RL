@@ -94,8 +94,18 @@ B9 = dict(B6, sprint_rate=0.1)
 # 目的：B8 在 eval 有 11/30 回合站在階梯前一直按 right+B 不跳（greedy 定點循環），讓它在階梯前多試跳。
 B10 = dict(B8, stuck_explore_after=30, stuck_explore_eps=0.3)
 
+# B11：在 B10 之上只改「訓練回合的起點分布」：訓練中 Mario 第一次走過 x=2200、2600 時存下遊戲狀態
+# （各保留最多 10 份，滿了隨機替換，讓敵人相位多樣），之後每個訓練回合有 30% 機率從其中一份存檔開始。
+# 目的：B10 的兩個瓶頸（第二座階梯 x=2402 卡住、終點前 x≈2760 撞怪）都在後段，訓練回合平均只到 x≈1960，
+# 那裡的經驗太少，Q 值分不出好壞。只用在訓練；eval 完全不變（一律從 1-1 開頭）。
+B11 = dict(B10, late_start_x=(2200, 2600), late_start_prob=0.3, late_start_keep=10)
+
+# B12：在 B10 之上只加 B4 的長跑設定（與 B4 相對 B3 的改動完全相同）：ε 在 50 萬步內遞減、
+# 50 萬步後 LR 線性降到 1/4、每 5 萬步存 checkpoint 並定期評估。正式成績仍用第 100 萬步的 model.pt。
+B12 = dict(B10, **{key: value for key, value in B4.items() if B3.get(key) != value})
+
 PRESETS = {"B1": B1, "B2": B2, "B3": B3, "B4": B4, "B5": B5, "B6": B6, "B7": B7, "B8": B8, "B9": B9,
-           "B10": B10}
+           "B10": B10, "B11": B11, "B12": B12}
 
 
 def make_reward_fn(cfg):

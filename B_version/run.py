@@ -17,7 +17,7 @@ from DQN import DQN, NStepBuffer, ReplayMemory
 from model import CustomCNN
 from config import DEFAULT_PRESET, DEFAULT_STEPS, PRESETS, explore_epsilon, lr_at, make_reward_fn, stuck_outcome
 from eval import run_episodes
-from utils import ENV_ID, FrameStack, jump_release_first, make_env, on_ground, skip_step
+from utils import ENV_ID, FrameStack, LateStarts, jump_release_first, make_env, on_ground, skip_step
 
 
 # 直接按 VS Code 右上角「執行 Python 檔案」時，使用這組設定。
@@ -161,6 +161,8 @@ def train(args):
         jump_release = cfg.get("jump_release", False)  # B6 起
         reward_fn = make_reward_fn(cfg)  # B9 只換跑步費率；其他版本就是 reward.custom_reward
         train_noop_max = cfg.get("train_noop_max", 0)  # B8：訓練開局隨機不動 0～N 格
+        late = LateStarts(cfg["late_start_x"], cfg["late_start_keep"]) if cfg.get("late_start_x") else None  # B11
+        late_episodes = late_clears = 0
         lr_schedule = cfg.get("lr_decay_start") is not None  # 只有 B4 會改學習率；B1～B3 維持固定
         periodic_writer = None
         if eval_every:
@@ -173,6 +175,8 @@ def train(args):
         fields = ("env_step", "env_frames", "episode", "episode_steps", "episode_frames", "raw_return",
                   "custom_return", "max_x", "clear", "end_reason", "run_name", "mode", "preset",
                   "total_raw_return", "total_custom_return", "best_x", "clears")
+        if late is not None:
+            fields += ("start_x",)  # B11：本回合起點（從存檔開始時為存檔的 x）
 
         with log.open("x", newline="", encoding="utf-8-sig") as file:
             writer = csv.writer(file)
@@ -180,12 +184,22 @@ def train(args):
             file.flush()
             for step in range(1, args.steps + 1):
                 if new_episode:
-                    obs, prev_info = env.reset(seed=args.seed + episode)
-                    # B8：先以單格 NOOP 等待隨機 0～train_noop_max 格（亂數取自以 --seed 設定的 random），
-                    # 這些格不存進 Replay Buffer、不計獎勵，只改變敵人相位。
-                    noops = random.randint(0, train_noop_max) if train_noop_max else 0
-                    for _ in range(noops):
-                        obs, _r, _te, _tr, prev_info = env.step(0)
+                    # B11：已有後段存檔時，以 late_start_prob 機率從隨機一份存檔開始（不再加開局等待）。
+                    late_start = late is not None and len(late) > 0 and random.random() < cfg["late_start_prob"]
+                    if late is not None:
+                        late.new_episode()
+                    if late_start:
+                        obs, prev_info = late.start(env, seed=args.seed + episode)
+                        noops = 0
+                        late_episodes += 1
+                    else:
+                        obs, prev_info = env.reset(seed=args.seed + episode)
+                        # B8：先以單格 NOOP 等待隨機 0～train_noop_max 格（亂數取自以 --seed 設定的 random），
+                        # 這些格不存進 Replay Buffer、不計獎勵，只改變敵人相位。
+                        noops = random.randint(0, train_noop_max) if train_noop_max else 0
+                        for _ in range(noops):
+                            obs, _r, _te, _tr, prev_info = env.step(0)
+                    start_x = int(prev_info.get("x_pos", 0))
                     env_frames += noops
                     state = stack.reset(obs)
                     episode += 1
@@ -214,6 +228,11 @@ def train(args):
                 next_state = stack.push(obs)
                 # 卡住截斷（只在訓練）：連續 stuck_limit 步沒有刷新本回合最遠位置就結束回合。
                 # B2～B4 設為 truncated，TD 目標仍會 bootstrap；B5 改成 terminated 並扣一次死亡分數（見 config.B5）。
+                if late is not None:
+                    saved = late.observe(env, max_x, step_max_x, info)
+                    if saved:
+                        print(f"[後段存檔] x={info['x_pos']} 門檻 {saved}，存檔數 "
+                              f"{ {t: len(v) for t, v in late.pool.items()} }", flush=True)
                 if step_max_x > max_x:
                     since_progress = 0
                 else:
@@ -244,6 +263,7 @@ def train(args):
                 if step_clear and not cleared:
                     clears += 1
                     cleared = True
+                    late_clears += int(late is not None and late_start)
                 state, prev_info = next_state, info
                 new_episode = bool(terminated or truncated)
                 now = perf_counter()
@@ -260,9 +280,10 @@ def train(args):
                 if new_episode or step == args.steps:
                     reason = (stuck if stuck else "terminated" if terminated else
                               "truncated" if truncated else "budget")
-                    writer.writerow((step, env_frames, episode, ep_steps, ep_frames, raw_return,
-                                     shaped_return, max_x, int(cleared), reason, run_name, args.reward,
-                                     args.preset, total_raw_return, total_custom_return, best_x, clears))
+                    row = (step, env_frames, episode, ep_steps, ep_frames, raw_return,
+                           shaped_return, max_x, int(cleared), reason, run_name, args.reward,
+                           args.preset, total_raw_return, total_custom_return, best_x, clears)
+                    writer.writerow(row + ((start_x,) if late is not None else ()))
                     file.flush()
                     print(
                         f"[回合紀錄] 回合 {episode} | {ep_steps:,} 步 / {ep_frames:,} 格"
@@ -279,6 +300,8 @@ def train(args):
                     periodic_file.flush()
                     print(f"[定期評估] 第 {step:,} 步 | lr={dqn.optimizer.param_groups[0]['lr']:.2e}"
                           f" | {summary} | checkpoint={ckpt}", flush=True)
+        if late is not None:
+            print(f"[後段開局] 共 {late_episodes:,} 回合從存檔開始，其中通關 {late_clears:,} 次", flush=True)
         print("[儲存] 訓練步數已完成，正在儲存模型。", flush=True)
         snapshot = make_snapshot(run_name, dqn, input_shape, n_actions, args, args.steps, env_frames, cfg)
         partial = checkpoint.with_suffix(".tmp")
