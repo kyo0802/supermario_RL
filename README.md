@@ -9,7 +9,7 @@
 ## 結果摘要
 
 每一版都訓練 **1,000,000 個決策**。A 版 1 個決策 = 1 格畫面；B 版跳幀 4，約 4,000,000 格畫面。
-B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改動）；B4、B5 都是在 B3 之上各改一類設定的對照；B6、B7 都是在 B5 之上各改一項；B8、B9 都是在 B6 之上各改一項；B10 是 B8 再加 B7 的卡住探索。
+B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改動）；B4、B5 都是在 B3 之上各改一類設定的對照；B6、B7 都是在 B5 之上各改一項；B8、B9 都是在 B6 之上各改一項；B10 是 B8 再加 B7 的卡住探索；B11、B12 都是在 B10 之上各改一項。所有版本用同一份 eval.py、同樣的測試規則。
 
 | 版本 | 改動（相對前一組） | 決策 / 畫面 | 訓練通關 | eval mean_max_x | eval 通關 | 權重 |
 |---|---|---|---|---|---|---|
@@ -24,9 +24,11 @@ B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改
 | B8 | B6 + 訓練回合開局先隨機不動 0～30 格（eval 不變） | 1,000,000 / 4,080,777 | **614** | **2653.4** | **4/10** | `B_version/runs/B8/model.pt` |
 | B9 | B6 + 拿掉跑步溢價（跑步也只算 0.1/像素，A 版 reward.py 不變） | 1,000,000 / 3,993,338 | 529 | 1706.2 | 1/10 | `B_version/runs/B9/model.pt` |
 | B10 | B8 + 訓練中卡住超過 30 步時 ε 至少 0.3（同 B7） | 1,000,000 / 4,082,950 | 552 | **2817.1** | **5/10** | `B_version/runs/B10/model.pt` |
+| B11 | B10 + 訓練回合 30% 從後段存檔（x≈2200、2600）開始（eval 不變） | 1,000,000 / 4,069,282 | 1,882 | 2340.2 | 2/10 | `B_version/runs/B11/model.pt` |
+| B12 | B10 + B4 長跑設定（ε 50 萬步、後半 LR 衰減、每 5 萬步存檔） | 1,000,000 / 4,081,702 | 471 | 2088.5 | 2/10 | `B_version/runs/B12/model.pt` |
 
 比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。目前最好的是 **B10**（通關 5/10、mean_max_x 2817.1，兩項都最高）。
-訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/compare_A_B1_B10.png`（全部）、`B_version/runs/compare_B6_B8_B10.png`、`B_version/runs/compare_A_B1_B9.png`、`B_version/runs/compare_B6_B8_B9.png`、`B_version/runs/compare_A_B1_B7.png`、`B_version/runs/compare_B5_B6_B7.png`、`B_version/runs/compare_A_B1_B5.png`、`B_version/runs/compare_A_B3_B4_B5.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`；B4 定期評估：`B_version/runs/B4/periodic_eval.png`。
+訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/compare_A_B1_B12.png`（全部）、`B_version/runs/compare_B10_B11_B12.png`、`B_version/runs/compare_A_B1_B10.png`、`B_version/runs/compare_B6_B8_B10.png`、`B_version/runs/compare_A_B1_B9.png`、`B_version/runs/compare_B6_B8_B9.png`、`B_version/runs/compare_A_B1_B7.png`、`B_version/runs/compare_B5_B6_B7.png`、`B_version/runs/compare_A_B1_B5.png`、`B_version/runs/compare_A_B3_B4_B5.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`；B4 定期評估：`B_version/runs/B4/periodic_eval.png`。
 早期「畫面數對齊」（B 版 250,000 步 ≈ 100 萬格）的結果保留在 git tag `B1-done` / `B2-done` / `B3-done`，數據見 `experiments.md` 附錄。
 
 ## 資料夾結構
@@ -36,7 +38,7 @@ A_version/            A 版（凍結，不再修改）
   reward.py           10 條獎勵規則（金幣 + 9 條自訂）
   check_reward.py     規則的單元測試（33 個案例）
   runs/A/             權重、train.csv、eval_episodes.csv、eval_summary.csv、訓練曲線
-B_version/            B 版（同一份程式，用 --preset 切換 B1～B10）
+B_version/            B 版（同一份程式，用 --preset 切換 B1～B12）
   config.py           各組實驗的超參數設定
   utils.py            新增 skip_step（跳幀，獎勵逐格加總）與 FrameStack（畫面堆疊）
   DQN.py / run.py     ε 遞減、暖身、卡住截斷、Double / n-step、LR 排程、定期存檔與評估等
@@ -81,7 +83,7 @@ python test_b.py --env --torch
 python check_reward.py --replay --expect-coin 0.25
 python run.py --preset B1 --reward custom --steps 1000000 --seed 42 --out runs/B1 --no-render
 python eval.py --checkpoint runs/B1/model.pt
-# B2～B10 同上，把 B1 換成 B2～B10（B6 的動作介面由 eval.py 依權重設定自動套用）（B4 會另外產生 runs/B4/ckpt/ 與 periodic_eval.csv）
+# B2～B12 同上，把 B1 換成 B2～B12（B6 的動作介面由 eval.py 依權重設定自動套用）（B4 會另外產生 runs/B4/ckpt/ 與 periodic_eval.csv）
 python plot_periodic.py runs/B4/periodic_eval.csv
 ```
 
