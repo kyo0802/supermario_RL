@@ -3,7 +3,8 @@
 成大電機「電腦視覺深度學習實作與應用」115-1 期末專題。
 用 DQN 訓練 Mario 通過 Super Mario Bros. 1-1：先做**基準版 A**，再做**改良版 B**，以相同的決策數（每版 100 萬步）與相同的 10 組測試開局比較兩版。
 
-- 成果簡報錄影（Google 雲端）：**TODO：上傳後貼連結**
+- 成果簡報錄影與簡報檔：隨課程繳交（ZIP 與 Google 雲端），不放在這個 repo
+- **最終 B 版 = B15**（`B_version/runs/B15/model.pt`）
 - 詳細實驗紀錄：[`experiments.md`](experiments.md)
 
 ## 結果摘要
@@ -30,7 +31,9 @@ B1～B3 是逐步加入改良的消融實驗（每組只比前一組多一類改
 | B14 | B10 + 訓練回合 20% 從失敗點存檔開始（eval 不變） | 1,000,000 / 4,070,894 | 631 | 2927.7 | 6/10 | `B_version/runs/B14/model.pt` |
 | **B15** | B13 + B14（B12 設定 + EMA + 失敗點重來） | 1,000,000 / 4,067,685 | 689 | **3120.1** | **9/10** | `B_version/runs/B15/model.pt` |
 
-比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。正式成績最好的是 **B15**（通關 9/10、mean_max_x 3120.1）。30 回合輔助數字（開局等 0～29 格）：B15 11/30、B14 15/30、B10 15/30，詳見 experiments.md。
+比較順序：先比通關次數，再比 `mean_max_x`（10 回合各自最遠 x 的平均），最後對照同一開局的錄影。依事先定好的規則，報告採用的**最終 B 版是 B15**（通關 9/10、mean_max_x 3120.1）。
+
+**變異說明**：10 回合的樣本很小。另用 30 個開局（種子 1000+i、先不動 i 格，i = 0～29；前 10 回合即正式 eval）做輔助測試：B15 11/30、B14 15/30、B10 15/30、A 0/30。B15 在正式 10 個開局通關 9 次，另外 20 個開局只有 2 次，所以 9/10 有一部分來自這 10 個開局的敵人相位對它有利；單一改動中最穩定有效的是 B14 的「失敗點重來」。輔助數字不取代正式成績，重跑方法見下方「報告素材」。
 訓練曲線（橫軸為決策步數）：`A_version/runs/A/train_curve.png`、`B_version/runs/compare_A_B1_B15.png`（全部）、`B_version/runs/compare_B10_B12_B15.png`、`B_version/runs/compare_A_B1_B12.png`、`B_version/runs/compare_B10_B11_B12.png`、`B_version/runs/compare_A_B1_B10.png`、`B_version/runs/compare_B6_B8_B10.png`、`B_version/runs/compare_A_B1_B9.png`、`B_version/runs/compare_B6_B8_B9.png`、`B_version/runs/compare_A_B1_B7.png`、`B_version/runs/compare_B5_B6_B7.png`、`B_version/runs/compare_A_B1_B5.png`、`B_version/runs/compare_A_B3_B4_B5.png`、`B_version/runs/B3/compare_A_B1_B2_B3.png`；B4 定期評估：`B_version/runs/B4/periodic_eval.png`。
 早期「畫面數對齊」（B 版 250,000 步 ≈ 100 萬格）的結果保留在 git tag `B1-done` / `B2-done` / `B3-done`，數據見 `experiments.md` 附錄。
 
@@ -49,12 +52,13 @@ B_version/            B 版（同一份程式，用 --preset 切換 B1～B15）
   test_b.py           B 版新增功能的測試
   plot_train.py       訓練曲線比較圖；plot_periodic.py 畫 B4 的定期評估
   runs/B1, B2, ...    各組結果
-2026_RL_Mario_Starter/  原始起始程式（含 A 版開發時的試跑 runs/A_try）
+2026_RL_Mario_Starter/  原始起始程式（只附程式，試跑紀錄不放進 ZIP）
 experiments.md        每組實驗的指令、數據與分析
+report_assets/        簡報用的圖、測試錄影、30 回合輔助評估與產生它們的腳本
 author.md             作業要求整理（依課程說明 PDF）
 ```
 
-課程說明 PDF 不放在 repo 中。
+課程說明 PDF 不放在 repo 中。ZIP 不含虛擬環境（.venv）、訓練 log、中途存檔（runs/*/ckpt/）與測試用的 smoke runs；正式權重與三份 CSV 都在各版的 `runs/<版本>/`。
 
 ## 環境安裝（Windows，uv）
 
@@ -77,7 +81,7 @@ uv pip install --python .venv -r requirements.txt matplotlib
 ```powershell
 python check_reward.py --replay --expect-coin 0.25
 python run.py --reward custom --steps 1000000 --seed 42 --out runs/A --no-render
-python eval.py --checkpoint runs/A/model.pt
+python eval.py --checkpoint runs/A/model.pt --out runs/A_rerun   # 加 --out 就不會覆蓋正式結果；與 runs/A/ 的兩份 CSV 逐位元相同
 ```
 
 **B 版**（1 步 = 4 格畫面；100 萬步約 400 萬格畫面，決策數與 A 版對齊）
@@ -128,4 +132,33 @@ python plot_train.py ..\A_version\runs\A\train.csv runs\B1\train.csv runs\B2\tra
 
 ## Coding Agent 協作案例
 
-**TODO**：簡報選定案例後補上重跑方法。候選：「掉坑預警」規則——原本推論掉坑時會立刻判死、預警沒有提前效果；讀套件原始碼並實測後發現 `is_dying` 要等 Mario 掉出畫面底部才成立，預警會在判死前約 12 格畫面觸發，因此修正判斷並保留此規則。可用 `python check_reward.py` 中「往下穿越 y=60」等案例重跑驗證。
+**案例：B6「跳鍵自動放開」的缺陷與修正**（工具：Claude Code）。完整紀錄見 `experiments.md`「第一版的缺陷與修正」與 `B_version/runs/B6_buggy_partial/README.md`。
+
+| 步驟 | 內容 |
+|---|---|
+| 問題 | B5 的測試錄影中，Mario 頂著階梯一直按住 right+A，卻永遠不會再跳 |
+| Agent 的建議 | NES 要放開 A 再按才會再跳；連續兩個決策都含 A 時，在 4 格中的第一格自動放開 A |
+| 第一版測試 | 單元測試（放開的對應、只改第一格、eval 依設定套用）全部通過，開始訓練 |
+| 異常 | 44 萬步最遠只到 x = 798；每 10 萬步平均 max_x 545→665，同期 B5 710→1290 |
+| 預期 vs 實測 | 真環境連續選 right+A：一直按住最高 64 px；第一版只有 **33 px**（空中也放開 A，把長跳切斷）；修正版 68 px，落地後會再跳 |
+| 判斷 | 採用但修正：只在站在地面上（RAM 0x1D == 0）時放開。第一版停在 466,161 步，修正版從頭重跑；B6 成為第一個在正式 eval 通關的版本，訓練中通關 23 → 416 次 |
+
+**重跑驗證**（在 `B_version` 內）：
+
+```powershell
+python ../report_assets/scripts/b6_jump_check.py           # 印出一直按住 / 第一版 / 修正版的最高跳躍：64 / 33 / 68 像素
+python test_b.py --env                                     # 含兩項真環境檢查：修正版跳躍高度不低於按住、落地後會再跳
+```
+
+## 報告素材（`report_assets/`）
+
+| 路徑 | 內容 | 產生方式（在 `B_version` 內執行，A 版的片段在 `A_version` 內） |
+|---|---|---|
+| `clips/A_ep1.mp4`、`B15_ep1.mp4`、`B15_ep2.mp4`、`B15_ep5.mp4`、`B10_ep3.mp4`（影片不放在 repo，用右欄指令重錄） | 正式 eval 回合的錄影（60 fps，左上角標版本、回合、x） | `python ../report_assets/scripts/record_clips.py --checkpoint runs/B15/model.pt --label B15 --episodes 1 2 --out ../report_assets/clips --csv-out ../report_assets/clips/check_B15` |
+| `clips/B5_ep1_stuck_left.mp4`、`B5_ep5_stuck_right.mp4`（同上，用右欄指令重錄） | B5 正式第 1、5 回合的卡住片段（左上角另標每一步選的動作；卡住後段省略），與正式 eval 一致 | `python ../report_assets/scripts/record_failure.py --checkpoint runs/B5/model.pt --label B5 --episode 1 --name B5_ep1_stuck_left --csv-out ../report_assets/clips/check_B5`（在 B_version 執行；第 5 回合改 `--episode 5 --name B5_ep5_stuck_right`） |
+| `clips/check_*/` | 錄影時的評估結果，與正式 `eval_episodes.csv` 逐回合相同 | 同上 |
+| `figures/` | 簡報用圖：模型輸入、訓練曲線、B6 跳躍高度、失敗分析 | `scripts/make_figures.py`、`b6_jump_check.py --plot`、`failure_frames.py`、`plot_train.py` |
+| `data/aux30_*.csv` | 30 個開局的輔助評估（A、B1～B15） | `python ../report_assets/scripts/aux30.py OUT.csv runs/B15/model.pt ...` |
+| `scripts/build_deck.py` | 產生簡報初稿 `report/RL_Mario_final.pptx`（簡報檔不放在 repo；封面姓名用環境變數 `REPORT_AUTHOR`） | 需 `python-pptx`（另建 `report_assets/.venv-report`，不影響訓練環境） |
+
+錄影腳本只替換 eval.py 的畫面顯示函式，評估邏輯完全由原本的 eval.py 執行，所以錄到的就是正式那幾回合。

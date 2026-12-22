@@ -5,3 +5,20 @@ __pycache__/
 *.err
 _backup_original/
 *.pdf
+report_assets/.venv-report/
+
+# 簡報、影片與 PDF 不放在 repo（隨課程另外繳交）
+*.ppt
+*.pptx
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.wmv
+report/_backup_*/
+report/~$*
+README_local_with_link.md
+# 協調腳本的輸出與試跑
+*.out
+B_version/runs/orchestrate_status.txt
+B_version/runs/demo/
